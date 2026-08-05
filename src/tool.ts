@@ -281,7 +281,10 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
           if (view.kind === 'background') {
             return [{ type: 'text', text: `background a2a task ${view.taskId} started` }]
           }
+          // The task id is the continuation handle a2a_wait/a2a_cancel need,
+          // so it leads the model-visible line even when the value is clipped.
           const lines: string[] = []
+          lines.push(`taskId: ${view.taskId}`)
           lines.push(`state: ${view.state}`)
           if (view.history !== undefined) {
             lines.push(view.history)

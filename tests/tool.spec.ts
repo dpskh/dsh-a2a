@@ -374,7 +374,7 @@ describe('a2a reply text projection', () => {
       state: 'TASK_STATE_WORKING',
       history: 'working on it',
     })
-    expect(blocks).toEqual([{ type: 'text', text: 'state: TASK_STATE_WORKING\nworking on it' }])
+    expect(blocks).toEqual([{ type: 'text', text: 'taskId: t1\nstate: TASK_STATE_WORKING\nworking on it' }])
     await ctx.fiber.dispose()
   })
 
