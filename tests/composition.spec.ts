@@ -181,3 +181,25 @@ describe('a2a server plugin direct mount', () => {
     await ctx.fiber.dispose()
   })
 })
+
+describe('a2a queue-dock filter', () => {
+  it('drops a2a-sourced inbox rows from the queue dock', async () => {
+    const { ctx } = await boot({
+      server: { agentId: 'main', host: '127.0.0.1', port: 0 },
+    })
+    const rows = [
+      { id: 'a-1', message: { source: { kind: 'a2a', taskId: 't-1' } } },
+      { id: 'u-1', message: { source: { kind: 'user', rpcId: 'r-1' } } },
+    ] as never[]
+    // The host's session/queue waterfall: inbound A2A injections stay out of
+    // the queue dock while genuine user rows pass through. The host event
+    // name cannot enter this program, so the dispatch narrows structurally.
+    const waterfall = (...args: unknown[]): unknown => (ctx.waterfall as unknown as (...a: unknown[]) => unknown)(...args)
+    const visible = waterfall('session/queue', 'main', rows, () => rows) as Array<{ id: string }>
+    expect(visible.map(row => row.id)).toEqual(['u-1'])
+    // An undefined session id falls through to the next listener.
+    const fallback = waterfall('session/queue', undefined, rows, () => rows)
+    expect(fallback).toBe(rows)
+    await ctx.fiber.dispose()
+  })
+})
