@@ -227,6 +227,39 @@ describe('a2a commands', () => {
     const peer = ctx.a2aPeers.get(A2aPeerId('backend'))
     expect(peer?.transport).toBe('local')
     expect(peer?.cardUrl).toBe(`${A2A_LOCAL_CARD_PREFIX}backend`)
+    // The join is bidirectional: the caller is registered as a local peer
+    // too, so the backend can initiate conversations back.
+    const self = ctx.a2aPeers.get(A2aPeerId('caller'))
+    expect(self?.transport).toBe('local')
+    expect(self?.cardUrl).toBe(`${A2A_LOCAL_CARD_PREFIX}caller`)
+    await ctx.fiber.dispose()
+  })
+
+  it('lets the joined agent initiate a conversation back (bidirectional)', async () => {
+    const backend = stubAgent('backend')
+    const { ctx, agent } = await boot('caller', { serverHost: '127.0.0.1', serverPort: 0 }, [
+      { id: 'backend', agent: backend.agent },
+    ])
+    const start = await run(ctx, backend.agent, 'start')
+    const code = (start.text ?? '').split('join code:\n')[1]?.trim()
+    await run(ctx, agent, `join ${code}`)
+
+    // The backend's side sends a message to the caller peer; the local
+    // transport routes it to the caller agent's bridge, which injects it
+    // into the caller's session.
+    const { serializeJsonRpcRequest } = await import('../src/index.ts')
+    const response = await ctx.a2aClients.request(
+      ctx.a2aPeers.get(A2aPeerId('caller')) as never,
+      serializeJsonRpcRequest(1, 'SendMessage', {
+        message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'backend wants to know: ping?' }] },
+        configuration: { returnImmediately: true },
+      }),
+    )
+    if ('error' in response || !('result' in response)) throw new Error('unexpected envelope')
+    // The caller agent's followup received the injected message.
+    const injected = messages.get('caller')?.at(-1)
+    expect(injected?.content).toMatchObject([{ type: 'text', text: 'backend wants to know: ping?' }])
+    expect(injected?.source).toMatchObject({ kind: 'a2a' })
     await ctx.fiber.dispose()
   })
 

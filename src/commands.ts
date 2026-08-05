@@ -131,7 +131,7 @@ async function handleA2a(invocation: CommandInvocation, env: CommandEnv): Promis
     if (code === '') {
       return { kind: 'error', text: '/a2a join requires a join code: /a2a join <code>' }
     }
-    return joinA2a(code, env)
+    return joinA2a(code, env, String(invocation.agent.id))
   }
   return { kind: 'error', text: `unknown a2a verb "${verb}"; try /a2a start or /a2a join <code>` }
 }
@@ -209,10 +209,21 @@ function joinCodeMessage(
   }
 }
 
-/** `/a2a join <code>`: decode, decide the transport, and register the peer. */
+/**
+ * `/a2a join <code>`: decode, decide the transport, and register the peer.
+ * Local joins are bidirectional: besides registering the peer, the invoking
+ * agent is registered as a local peer of its own, so the joined agent can
+ * initiate conversations back (both directions share this process's peer
+ * registry and the a2a-local transport routes through `ctx.agents`).
+ * @param code - the join code from the peer's `/a2a start`.
+ * @param env - the command environment.
+ * @param callerAgentId - id of the invoking agent, registered as the local
+ *   peer the joined agent can reach this side with.
+ */
 function joinA2a(
   code: string,
   env: CommandEnv,
+  callerAgentId: string,
 ): A2aCommandResult {
   let payload: A2aJoinCodePayload
   try {
@@ -225,13 +236,21 @@ function joinA2a(
     && endpoint.host === payload.host
     && endpoint.port === payload.port
   if (isLocal) {
-    return joinLocal(payload, env)
+    return joinLocal(payload, env, callerAgentId)
   }
   return joinHttp(payload, env)
 }
 
-/** Register an in-process peer routed through `ctx.agents`. */
-function joinLocal(payload: A2aJoinCodePayload, env: CommandEnv): A2aCommandResult {
+/**
+ * Register an in-process peer routed through `ctx.agents`. The invoking
+ * agent is registered alongside (idempotently), so the joined agent's
+ * `a2a_peers` lists this side and it can start conversations back.
+ * @param payload - the decoded join-code endpoint.
+ * @param env - the command environment.
+ * @param callerAgentId - id of the invoking agent; registered as the local
+ *   peer the joined agent can reach this side with.
+ */
+function joinLocal(payload: A2aJoinCodePayload, env: CommandEnv, callerAgentId: string): A2aCommandResult {
   // `agents` is optional; `ctx.get` reads the global store instead of the
   // inject proxy, so a workspace without agents fails with a clear message.
   const agent = env.ctx.get('agents')?.get(SessionId(payload.agentId))
@@ -246,7 +265,17 @@ function joinLocal(payload: A2aJoinCodePayload, env: CommandEnv): A2aCommandResu
     cardUrl: `${A2A_LOCAL_CARD_PREFIX}${payload.agentId}`,
     transport: 'local',
   })
-  return { kind: 'success', text: `joined ${name} (local agent ${payload.agentId})` }
+  // The joined agent can answer back only if this side is a peer too; skip
+  // when the caller already registered itself (idempotent repeat joins).
+  if (env.ctx.a2aPeers.get(A2aPeerId(callerAgentId)) === undefined) {
+    env.registerPeer({
+      id: A2aPeerId(callerAgentId),
+      name: callerAgentId,
+      cardUrl: `${A2A_LOCAL_CARD_PREFIX}${callerAgentId}`,
+      transport: 'local',
+    })
+  }
+  return { kind: 'success', text: `joined ${name} (local agent ${payload.agentId}); ${name} can now reach you back as ${callerAgentId}` }
 }
 
 /** Register a remote peer over the HTTP wire. */

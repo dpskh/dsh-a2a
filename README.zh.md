@@ -43,7 +43,7 @@
 
 ## 工具与命令
 
-四个模型面工具 —— `a2a_peers`、`a2a_send`、`a2a_wait`、`a2a_cancel` —— 向已配置 peer 委托线程化对话。`/a2a` 命令面暴露本 workspace（`/a2a start` 打印 join code：端点描述经 deflate 压缩、CRC32 校验、base58 编码）并加入他人（`/a2a join <code>`），通过比较 code 的 host/port 与本机服务器选择传输：相同意味着本进程内 peer（经 `ctx.agents` 路由的 `a2a-local`），否则走 HTTP。命令面需要 `commands` 服务；工具不需要它也能工作。
+四个模型面工具 —— `a2a_peers`、`a2a_send`、`a2a_wait`、`a2a_cancel` —— 向已配置 peer 委托线程化对话。`/a2a` 命令面暴露本 workspace（`/a2a start` 打印 join code：端点描述经 deflate 压缩、CRC32 校验、base58 编码）并加入他人（`/a2a join <code>`），通过比较 code 的 host/port 与本机服务器选择传输：相同意味着本进程内 peer（经 `ctx.agents` 路由的 `a2a-local`），否则走 HTTP。本地 join 是**双向的**：发起 agent 也会把自己注册为本地 peer，对方在 `a2a_peers` 里能看到它，无需再次 join 即可反向发起对话。HTTP join 需要对端也加入本 workspace（双方各自暴露并互相 join）。命令面需要 `commands` 服务；工具不需要它也能工作。
 
 ## Model Experience
 
