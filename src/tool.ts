@@ -217,8 +217,14 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
             .join('\n') || 'no peers configured',
         }],
       },
-      execute: () => Promise.resolve({
-        peers: ctx.a2aPeers.list().map(peer => ({ name: peer.name, cardUrl: peer.cardUrl })),
+      execute: (_args, exec) => Promise.resolve({
+        // The registry is shared across in-process agents and a bidirectional
+        // join registers the caller itself, so hide the caller's own entry:
+        // an agent must never address itself as a peer (self-tasks deadlock
+        // the followup wait chain).
+        peers: ctx.a2aPeers.list()
+          .filter(peer => peer.id !== A2aPeerId(String(exec.agent?.id)))
+          .map(peer => ({ name: peer.name, cardUrl: peer.cardUrl })),
       }),
     })))
     disposers.push(ctx.tools.register(defineTool({
@@ -324,7 +330,9 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
       name: 'a2a_wait',
       description: 'Wait for a remote A2A task to reach a terminal state, polling the remote agent. '
         + 'Returns the final state and the latest assistant reply. '
-        + 'Set `timeout_ms` to bound the wait; a timeout returns the current state with a note.',
+        + 'Set `timeout_ms` to bound the wait; a timeout returns the current state with a note. '
+        + 'The wait occupies this turn, so inbound A2A messages are processed only after it returns; '
+        + 'keep timeout_ms modest (30s or less) so the peer can answer and this agent stays responsive.',
       parameters: {
         peer: {
           type: 'string',

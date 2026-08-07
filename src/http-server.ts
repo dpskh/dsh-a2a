@@ -134,6 +134,7 @@ export class A2aHttpServer {
     // A client disconnect mid-write surfaces as an 'error' event on the
     // response; the destroyed guards below skip writes after a disconnect,
     // and this listener absorbs the race between guard and write.
+    /* v8 ignore next 1 -- defensive: disconnect tests skip the mid-write error by design */
     res.on('error', () => {})
     /* v8 ignore next 1 -- defensive: node:http always sets req.url for server requests */
     const url = new URL(req.url ?? '/', 'http://localhost')

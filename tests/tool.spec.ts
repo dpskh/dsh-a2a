@@ -160,6 +160,32 @@ describe('a2a_peers', () => {
     expect(value).toEqual({ peers: [] })
     await ctx.fiber.dispose()
   })
+
+  it('hides the calling agent itself and peers without an owning agent', async () => {
+    const { ctx } = await mount({ name: 'main', cardUrl: 'dsh-local://main' })
+    // With the owning agent (id 'main'), its own bidirectional-registration
+    // peer entry must not be listed.
+    const filtered = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('with-agent'),
+      name: 'a2a_peers',
+      arguments: {},
+      agent: { id: SessionId('main') } as never,
+    })
+    expect(filtered.isError).toBe(false)
+    expect(filtered.value).toEqual({ peers: [] })
+    // Without an owning agent (exec.agent undefined) nothing matches, so the
+    // configured peer still shows.
+    const direct = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('no-agent'),
+      name: 'a2a_peers',
+      arguments: {},
+    })
+    expect(direct.isError).toBe(false)
+    expect(direct.value).toEqual({ peers: [{ name: 'main', cardUrl: 'dsh-local://main' }] })
+    await ctx.fiber.dispose()
+  })
 })
 
 describe('a2a_send', () => {
