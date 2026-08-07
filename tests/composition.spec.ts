@@ -13,8 +13,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 /** Boot one context with a stub agent and the single entry plugin. */
 async function boot(config: Record<string, unknown>): Promise<{ ctx: Context; port: number }> {
   const ctx = new Context()
-  const followup = vi.fn()
-  const agent = { id: SessionId('main'), followup, cancel: vi.fn() } as unknown as Agent
+  const steer = vi.fn()
+  const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
   ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
@@ -98,8 +98,8 @@ describe('a2a single entry composition', () => {
 describe('a2a server config defaults', () => {
   it('applies explicit card text and budget to the served card', async () => {
     const ctx = new Context()
-    const followup = vi.fn()
-    const agent = { id: SessionId('main'), followup, cancel: vi.fn() } as unknown as Agent
+    const steer = vi.fn()
+    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
     ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolsService)
@@ -131,8 +131,8 @@ describe('a2a server config defaults', () => {
 describe('a2a entry plugin config forwarding', () => {
   it('mounts without server config and forwards timeoutMs to the http client', async () => {
     const ctx = new Context()
-    const followup = vi.fn()
-    const agent = { id: SessionId('main'), followup, cancel: vi.fn() } as unknown as Agent
+    const steer = vi.fn()
+    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
     ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolsService)
@@ -165,8 +165,8 @@ describe('a2a entry plugin config forwarding', () => {
 describe('a2a server plugin direct mount', () => {
   it('applies host, port, and card defaults when mounted directly', async () => {
     const ctx = new Context()
-    const followup = vi.fn()
-    const agent = { id: SessionId('main'), followup, cancel: vi.fn() } as unknown as Agent
+    const steer = vi.fn()
+    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
     ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
     const started = new Promise<number>((resolve) => {
       ctx.on('a2a/server-started', (port) => { resolve(port) })
@@ -182,24 +182,42 @@ describe('a2a server plugin direct mount', () => {
   })
 })
 
-describe('a2a queue-dock filter', () => {
-  it('drops a2a-sourced inbox rows from the queue dock', async () => {
-    const { ctx } = await boot({
-      server: { agentId: 'main', host: '127.0.0.1', port: 0 },
+describe('a2a queue-dock classification', () => {
+  it('routes inbound messages through the steering channel with an a2a source', async () => {
+    const ctx = new Context()
+    const steer = vi.fn()
+    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
+    ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolsService)
+    await ctx.plugin(TasksLocal)
+    await ctx.plugin(ToolTasks)
+    await ctx.plugin(CommandService)
+    const started = new Promise<number>((resolve) => {
+      ctx.on('a2a/server-started', (port) => { resolve(port) })
     })
-    const rows = [
-      { id: 'a-1', message: { source: { kind: 'a2a', taskId: 't-1' } } },
-      { id: 'u-1', message: { source: { kind: 'user', rpcId: 'r-1' } } },
-    ] as never[]
-    // The host's session/queue waterfall: inbound A2A injections stay out of
-    // the queue dock while genuine user rows pass through. The host event
-    // name cannot enter this program, so the dispatch narrows structurally.
-    const waterfall = (...args: unknown[]): unknown => (ctx.waterfall as unknown as (...a: unknown[]) => unknown)(...args)
-    const visible = waterfall('session/queue', 'main', rows, () => rows) as Array<{ id: string }>
-    expect(visible.map(row => row.id)).toEqual(['u-1'])
-    // An undefined session id falls through to the next listener.
-    const fallback = waterfall('session/queue', undefined, rows, () => rows)
-    expect(fallback).toBe(rows)
+    await ctx.plugin(A2aPlugin, { server: { agentId: 'main', host: '127.0.0.1', port: 0 } })
+    const port = await started
+    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'SendMessage',
+        params: {
+          message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
+          configuration: { returnImmediately: true },
+        },
+      }),
+    })
+    expect(response.status).toBe(200)
+    // The host classifies non-user next-step rows as `context` placement,
+    // which the queue dock hides; the plugin's part is the a2a source that
+    // makes the classification fire.
+    const message = steer.mock.calls.at(-1)?.[0] as { source?: { kind?: string; taskId?: string } } | undefined
+    expect(message?.source?.kind).toBe('a2a')
+    expect(message?.source?.taskId).not.toBe('')
     await ctx.fiber.dispose()
   })
 })

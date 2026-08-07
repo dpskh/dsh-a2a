@@ -18,18 +18,18 @@ import CommandService from '@deepseek-ai/dsh-commands'
 import { A2A_LOCAL_CARD_PREFIX, A2aLocalClientProvider } from '../src/local.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 
-/** One stub agent in the shared context; `followup` records injected messages. */
+/** One stub agent in the shared context; `steer` records injected messages. */
 interface StubAgent {
   agent: Agent
-  followup: ReturnType<typeof vi.fn>
+  steer: ReturnType<typeof vi.fn>
   cancel: ReturnType<typeof vi.fn>
 }
 
 function stubAgent(id: string): StubAgent {
-  const followup = vi.fn()
+  const steer = vi.fn()
   const cancel = vi.fn()
-  const agent = { id: SessionId(id), followup, cancel } as unknown as Agent
-  return { agent, followup, cancel }
+  const agent = { id: SessionId(id), steer, cancel } as unknown as Agent
+  return { agent, steer, cancel }
 }
 
 /** A fake session object the bridge matches on; only `id` is read. */
@@ -42,12 +42,26 @@ function emitSession(ctx: Context, id: string, event: SessionEvent): void {
   ctx.emit('session/event', fakeSession(id), event)
 }
 
-function turnStart(turn: number, sourceTaskId: string): SessionEvent {
+function turnStart(turn: number): SessionEvent {
   return {
     type: 'turn/start',
     seq: turn,
     time: Date.now(),
-    data: { turn, trigger: { kind: 'message', source: { kind: 'a2a', taskId: sourceTaskId } } },
+    data: { turn },
+  }
+}
+
+/** The a2a-sourced admission that binds the thread to the current turn. */
+function admission(taskId: string): SessionEvent {
+  return {
+    type: 'user/message',
+    seq: 0,
+    time: Date.now(),
+    data: {
+      id: 'm-admitted',
+      content: [{ type: 'text', text: 'inbound' }],
+      source: { kind: 'a2a', taskId },
+    },
   } as SessionEvent
 }
 
@@ -118,7 +132,7 @@ describe('a2a local transport', () => {
     expect(task.status.state).toBe('TASK_STATE_SUBMITTED')
 
     // The target agent received the threaded message with an a2a source.
-    const message = target.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    const message = target.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     expect(message?.content).toMatchObject([{ type: 'text', text: 'hello from caller' }])
     const source = message?.source
     expect(source !== undefined && source.kind === 'a2a').toBe(true)
@@ -139,7 +153,8 @@ describe('a2a local transport', () => {
     const taskId = (response.result as { task: { id: string } }).task.id
 
     // The target's session turn starts (maps the a2a task) and completes.
-    emitSession(ctx, 'backend', turnStart(1, taskId))
+    emitSession(ctx, 'backend', turnStart(1))
+    emitSession(ctx, 'backend', admission(taskId))
     emitSession(ctx, 'backend', turnEvent(1, { kind: 'completed' }))
     emitSession(ctx, 'backend', assistantMessage(1, 'the result'))
 
@@ -226,10 +241,11 @@ describe('a2a local transport', () => {
     expect(value.state).toBe('TASK_STATE_SUBMITTED')
 
     // Complete the target's turn so a2a_wait can settle.
-    const message = target.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    const message = target.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     const taskId = message !== undefined && message.source.kind === 'a2a' ? message.source.taskId : undefined
     expect(taskId).toBeDefined()
-    emitSession(ctx, 'backend', turnStart(1, taskId as string))
+    emitSession(ctx, 'backend', turnStart(1))
+    emitSession(ctx, 'backend', admission(taskId))
     emitSession(ctx, 'backend', turnEvent(1, { kind: 'completed' }))
     emitSession(ctx, 'backend', assistantMessage(1, 'done locally'))
 
@@ -288,10 +304,11 @@ describe('a2a local transport stream', () => {
       }
     })()
     await new Promise(resolve => setTimeout(resolve, 10))
-    const source = target.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    const source = target.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     const taskId = source !== undefined && source.source.kind === 'a2a' ? source.source.taskId : undefined
     expect(taskId).toBeDefined()
-    emitSession(ctx, 'backend', turnStart(1, taskId as string))
+    emitSession(ctx, 'backend', turnStart(1))
+    emitSession(ctx, 'backend', admission(taskId))
     emitSession(ctx, 'backend', turnEvent(1, { kind: 'completed' }))
     await consume
     expect(messages.length).toBeGreaterThanOrEqual(1)
@@ -300,7 +317,7 @@ describe('a2a local transport stream', () => {
   it('yields an error envelope when the bridge throws', async () => {
     const { ctx, provider, target } = setup()
     ctx.a2aClients.registerClientProvider(provider)
-    target.followup.mockImplementation(() => {
+    target.steer.mockImplementation(() => {
       throw new Error('boom')
     })
     const peer = localPeer('backend', 'backend')
@@ -337,7 +354,7 @@ describe('a2a local transport error paths', () => {
   it('surfaces bridge throws as error envelopes on plain requests', async () => {
     const { ctx, provider, target } = setup()
     ctx.a2aClients.registerClientProvider(provider)
-    target.followup.mockImplementation(() => {
+    target.steer.mockImplementation(() => {
       throw new Error('boom')
     })
     const response = await ctx.a2aClients.request(

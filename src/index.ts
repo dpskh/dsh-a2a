@@ -372,15 +372,6 @@ export const Config: z<Config> = z.object({
  * @param config - plugin config with defaulted fields.
  */
 export function apply(ctx: Context, config: Config): void {
-  // Inbound A2A messages are context injection (the peer's session sees them
-  // through the model context), not user queue rows: keep them out of the
-  // queue dock. The host's `session/queue` waterfall is the extension point;
-  // the row shape narrows structurally because the host type cannot enter
-  // this program (same posture as the command lifecycle rows).
-  ctx.on('session/queue' as never, ((sessionId: unknown, items: Array<{ message: { source?: { kind?: string } } }>, next: () => unknown) => {
-    if (sessionId === undefined) return next()
-    return items.filter(item => item.message.source?.kind !== 'a2a')
-  }) as never)
   ctx.plugin(A2aPeersService)
   ctx.plugin(A2aClientService)
   /* v8 ignore next 1 -- defensive: Config defaults timeoutMs, so the undefined branch never fires here */

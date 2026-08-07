@@ -14,21 +14,21 @@ interface Harness {
   ctx: Context
   agent: Agent
   bridge: A2aBridge
-  followup: ReturnType<typeof vi.fn>
+  steer: ReturnType<typeof vi.fn>
   cancel: ReturnType<typeof vi.fn>
 }
 
 function setup(options: Partial<A2aBridgeOptions> = {}): Harness {
   const ctx = new Context()
-  const followup = vi.fn()
+  const steer = vi.fn()
   const cancel = vi.fn()
-  const agent = { id: MAIN, followup, cancel } as unknown as Agent
+  const agent = { id: MAIN, steer, cancel } as unknown as Agent
   const bridge = new A2aBridge({
     ctx,
     resolveAgent: () => agent,
     ...options,
   })
-  return { ctx, agent, bridge, followup, cancel }
+  return { ctx, agent, bridge, steer, cancel }
 }
 
 function sessionEvent(type: string, data: unknown): SessionEvent {
@@ -62,16 +62,18 @@ function resultTask(outcome: Awaited<ReturnType<A2aBridge['handle']>>): { id: st
 }
 
 function sentTaskId(harness: Harness): string {
-  const message = harness.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+  const message = harness.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
   const source = message?.source
   return source !== undefined && source.kind === 'a2a' ? source.taskId : ''
 }
 
-/** Emit the turn lifecycle for one a2a task: start + end with a reason. */
+/** Emit the turn lifecycle for one a2a task: start + admission + end. */
 function emitTurn(harness: Harness, turn: number, taskId: string, reason: string): void {
-  emitSession(harness, sessionEvent('turn/start', {
-    turn,
-    trigger: { kind: 'message', source: { kind: 'a2a', taskId: A2aTaskId(taskId) } },
+  emitSession(harness, sessionEvent('turn/start', { turn }))
+  emitSession(harness, sessionEvent('user/message', {
+    id: 'm-admitted',
+    content: [{ type: 'text', text: 'inbound' }],
+    source: { kind: 'a2a', taskId: A2aTaskId(taskId) },
   }))
   emitSession(harness, sessionEvent('turn/end', { turn, reason: { kind: reason } }))
 }
@@ -91,7 +93,7 @@ describe('A2aBridge task mapping', () => {
     const pending = harness.bridge.handle('SendMessage', sendParams())
     const taskId = sentTaskId(harness)
     expect(taskId).not.toBe('')
-    const message = harness.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    const message = harness.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     expect(message?.content).toMatchObject([{ type: 'text', text: 'hello agent' }])
     const source = message?.source
     expect(source !== undefined && source.kind === 'a2a').toBe(true)
@@ -117,8 +119,8 @@ describe('A2aBridge task mapping', () => {
     const outcome = await pending
     const task = resultTask(outcome)
     expect(task.id).toBe(taskId)
-    // The followup carries the same task id in its a2a source.
-    const message = harness.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    // The steer carries the same task id in its a2a source.
+    const message = harness.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     const source = message?.source
     expect(source !== undefined && source.kind === 'a2a' ? source.taskId : '').toBe(taskId)
   })
@@ -159,9 +161,11 @@ describe('A2aBridge task mapping', () => {
     const pending = harness.bridge.handle('SendMessage', sendParams())
     const taskId = sentTaskId(harness)
     const otherSession = { id: SessionId('other') } as unknown as Session
-    harness.ctx.emit('session/event', otherSession, sessionEvent('turn/start', {
-      turn: 1,
-      trigger: { kind: 'message', source: { kind: 'a2a', taskId: A2aTaskId(taskId) } },
+    harness.ctx.emit('session/event', otherSession, sessionEvent('turn/start', { turn: 1 }))
+    harness.ctx.emit('session/event', otherSession, sessionEvent('user/message', {
+      id: 'm-other',
+      content: [{ type: 'text', text: 'inbound' }],
+      source: { kind: 'a2a', taskId: A2aTaskId(taskId) },
     }))
     harness.ctx.emit('session/event', otherSession, sessionEvent('turn/end', {
       turn: 1,
@@ -426,7 +430,7 @@ describe('A2aBridge conversation budget and streaming', () => {
       configuration: { returnImmediately: true },
     })
     expect(outcome).toMatchObject({ kind: 'error', code: -32602, message: 'message has no sendable parts' })
-    expect(harness.followup).not.toHaveBeenCalled()
+    expect(harness.steer).not.toHaveBeenCalled()
   })
 
   it('streams SendStreamingMessage as task and statusUpdate items', async () => {
@@ -466,9 +470,11 @@ describe('A2aBridge conversation budget and streaming', () => {
     const pendingNext = iterator.next()
     const second = await harness.bridge.handle('SendMessage', sendParams(taskId, { configuration: { returnImmediately: true } }))
     expect(second).toMatchObject({ kind: 'result' })
-    emitSession(harness, sessionEvent('turn/start', {
-      turn: 2,
-      trigger: { kind: 'message', source: { kind: 'a2a', taskId: A2aTaskId(taskId) } },
+    emitSession(harness, sessionEvent('turn/start', { turn: 2 }))
+    emitSession(harness, sessionEvent('user/message', {
+      id: 'm2',
+      content: [{ type: 'text', text: 'inbound' }],
+      source: { kind: 'a2a', taskId: A2aTaskId(taskId) },
     }))
     const working = await pendingNext
     expect((working.value as { statusUpdate?: { status?: { state?: string } } }).statusUpdate?.status?.state).toBe('TASK_STATE_WORKING')
@@ -525,9 +531,11 @@ describe('A2aBridge conversation budget and streaming', () => {
     expect(outcome).toMatchObject({ kind: 'error', code: -32001 })
     const first = await harness.bridge.handle('SendMessage', sendParams(undefined, { configuration: { returnImmediately: true } }))
     const taskId = resultTask(first).id
-    emitSession(harness, sessionEvent('turn/start', {
-      turn: 1,
-      trigger: { kind: 'message', source: { kind: 'a2a', taskId: A2aTaskId(taskId) } },
+    emitSession(harness, sessionEvent('turn/start', { turn: 1 }))
+    emitSession(harness, sessionEvent('user/message', {
+      id: 'm1',
+      content: [{ type: 'text', text: 'inbound' }],
+      source: { kind: 'a2a', taskId: A2aTaskId(taskId) },
     }))
     const cancel = await harness.bridge.handle('CancelTask', { id: taskId })
     expect(cancel.kind).toBe('result')
@@ -628,7 +636,7 @@ describe('A2aBridge push config parsing and event filtering', () => {
       message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ data: { key: 'value' } }] },
       configuration: { returnImmediately: true },
     })
-    const message = harness.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+    const message = harness.steer.mock.calls.at(-1)?.[0] as UserMessage | undefined
     expect(message?.content).toMatchObject([{ type: 'text', text: '{"key":"value"}' }])
     const outcome = await pending
     expect(outcome).toMatchObject({ kind: 'result' })
@@ -647,7 +655,7 @@ describe('A2aBridge push config parsing and event filtering', () => {
       message: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'ghost' }] },
     }))
     // No throw; unknown sources are simply ignored.
-    expect(harness.followup).not.toHaveBeenCalled()
+    expect(harness.steer).not.toHaveBeenCalled()
   })
 
   it('records a2a-sourced user messages into the thread history', async () => {
@@ -679,15 +687,30 @@ describe('A2aBridge push config parsing and event filtering', () => {
   it('ignores session events of unknown types', () => {
     const harness = setup()
     emitSession(harness, sessionEvent('turn/unknown', { turn: 1 }))
-    expect(harness.followup).not.toHaveBeenCalled()
+    expect(harness.steer).not.toHaveBeenCalled()
   })
 
-  it('ignores turn/start with a non-a2a trigger', async () => {
+  it('does not bind a thread to a turn whose admitted message is not a2a', async () => {
     const harness = setup()
-    emitSession(harness, sessionEvent('turn/start', {
-      turn: 1,
-      trigger: { kind: 'message', source: { kind: 'user' } },
+    // Blocking send: the settlement promise resolves only via the turn/end.
+    const pending = harness.bridge.handle('SendMessage', sendParams())
+    const taskId = sentTaskId(harness)
+    // A user-origin admission in turn 1 must not move the a2a thread; the
+    // turn/end then finds no bound thread and the task stays submitted.
+    emitSession(harness, sessionEvent('turn/start', { turn: 1 }))
+    emitSession(harness, sessionEvent('user/message', {
+      id: 'm-user',
+      content: [{ type: 'text', text: 'user prompt' }],
+      source: { kind: 'user', rpcId: 'r-1' },
     }))
-    expect(harness.followup).not.toHaveBeenCalled()
+    emitSession(harness, sessionEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }))
+    let settled = false
+    void pending.then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(settled).toBe(false)
+    // The a2a admission binds the thread, and the closing turn/end settles it.
+    emitTurn(harness, 2, taskId, 'completed')
+    await pending
+    expect(settled).toBe(true)
   })
 })

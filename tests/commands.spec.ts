@@ -14,13 +14,13 @@ import * as joinCodeModule from '../src/join-code.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandInvocation } from '@deepseek-ai/dsh-commands'
 
-/** A stub agent with a session id and recorded followup. */
-function stubAgent(id: string): { agent: Agent; followup: (message: UserMessage) => void } {
-  const followup = (message: UserMessage): void => {
+/** A stub agent with a session id and recorded steer. */
+function stubAgent(id: string): { agent: Agent; steer: (message: UserMessage) => void } {
+  const steer = (message: UserMessage): void => {
     messages.set(id, [...(messages.get(id) ?? []), message])
   }
-  const agent = { id: SessionId(id), followup, cancel: () => {} } as unknown as Agent
-  return { agent, followup }
+  const agent = { id: SessionId(id), steer, cancel: () => {} } as unknown as Agent
+  return { agent, steer }
 }
 
 const messages = new Map<string, UserMessage[]>()
@@ -34,12 +34,26 @@ function emit(ctx: Context, id: string, event: SessionEvent): void {
   ctx.emit('session/event', fakeSession(id), event)
 }
 
-function turnStart(turn: number, taskId: string): SessionEvent {
+function turnStart(turn: number): SessionEvent {
   return {
     type: 'turn/start',
     seq: turn,
     time: Date.now(),
-    data: { turn, trigger: { kind: 'message', source: { kind: 'a2a', taskId } } },
+    data: { turn },
+  }
+}
+
+/** The a2a-sourced admission that binds the thread to the current turn. */
+function admission(taskId: string): SessionEvent {
+  return {
+    type: 'user/message',
+    seq: 0,
+    time: Date.now(),
+    data: {
+      id: 'm-admitted',
+      content: [{ type: 'text', text: 'inbound' }],
+      source: { kind: 'a2a', taskId },
+    },
   } as SessionEvent
 }
 
@@ -256,7 +270,7 @@ describe('a2a commands', () => {
       }),
     )
     if ('error' in response || !('result' in response)) throw new Error('unexpected envelope')
-    // The caller agent's followup received the injected message.
+    // The caller agent's steer received the injected message.
     const injected = messages.get('caller')?.at(-1)
     expect(injected?.content).toMatchObject([{ type: 'text', text: 'backend wants to know: ping?' }])
     expect(injected?.source).toMatchObject({ kind: 'a2a' })
@@ -322,7 +336,8 @@ describe('a2a commands', () => {
     }))
     if ('error' in response || !('result' in response)) throw new Error('unexpected envelope')
     const taskId = (response.result as { task: { id: string } }).task.id
-    emit(ctx, 'backend', turnStart(1, taskId))
+    emit(ctx, 'backend', turnStart(1))
+    emit(ctx, 'backend', admission(taskId))
     emit(ctx, 'backend', turnEnd(1))
     emit(ctx, 'backend', assistant(1, 'done locally'))
     const get = await ctx.a2aClients.request(peer as never, serializeJsonRpcRequest(2, 'GetTask', { id: taskId }))

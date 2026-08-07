@@ -119,6 +119,8 @@ export class A2aBridge implements A2aHttpHandler {
   private readonly webhookTimeoutMs: number
   private readonly threads = new Map<string, TaskThread>()
   private readonly disposers: Array<() => void> = []
+  /** The latest `turn/start` seq seen on the session stream. */
+  private currentTurn = 0
 
   constructor(options: A2aBridgeOptions) {
     this.ctx = options.ctx
@@ -245,7 +247,10 @@ export class A2aBridge implements A2aHttpHandler {
     }
     thread.rounds += 1
     this.setState(thread, 'TASK_STATE_SUBMITTED')
-    agent.followup(createUserMessage({
+    // Inbound A2A messages are context injection, not user queue rows: the
+    // steering channel wakes the agent while the host classifies non-user
+    // next-step rows as `context` placement, which the queue dock hides.
+    agent.steer(createUserMessage({
       content: blocks,
       source: { kind: 'a2a', taskId: thread.id },
     }))
@@ -275,7 +280,7 @@ export class A2aBridge implements A2aHttpHandler {
     }
     if (thread.turn === undefined) {
       // Queued but never turned: settle the thread directly; the queued
-      // followup still runs later and its turn/start finds a terminal thread.
+      // steer still runs later and its turn/start finds a terminal thread.
       this.setState(thread, 'TASK_STATE_CANCELED')
       return { kind: 'result', result: this.taskView(thread) }
     }
@@ -475,13 +480,9 @@ export class A2aBridge implements A2aHttpHandler {
   private handleSessionEvent(event: SessionEvent): void {
     switch (event.type) {
       case 'turn/start': {
-        const trigger = event.data.trigger
-        if (trigger.kind !== 'message' || trigger.source.kind !== 'a2a') return
-        const thread = this.threads.get(trigger.source.taskId)
-        if (thread === undefined || isTerminal(thread.state)) return
-        thread.turn = event.data.turn
-        thread.turnHistory.push(event.data.turn)
-        this.setState(thread, 'TASK_STATE_WORKING')
+        // turn/start no longer carries its trigger; the a2a thread binds to
+        // the turn when its admitted user/message arrives below.
+        this.currentTurn = event.data.turn
         return
       }
       case 'turn/end': {
@@ -495,6 +496,13 @@ export class A2aBridge implements A2aHttpHandler {
         if (source.kind !== 'a2a') return
         const thread = this.threads.get(source.taskId)
         if (thread === undefined) return
+        if (thread.turn !== this.currentTurn) {
+          thread.turn = this.currentTurn
+          thread.turnHistory.push(this.currentTurn)
+        }
+        if (thread.state === 'TASK_STATE_SUBMITTED') {
+          this.setState(thread, 'TASK_STATE_WORKING')
+        }
         this.appendThreadMessage(thread, event.data, 'ROLE_USER')
         return
       }
