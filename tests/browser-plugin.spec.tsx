@@ -37,6 +37,7 @@ const PEERS: readonly A2aPeerView[] = [
 function apiClient(script: {
   peers?: readonly A2aPeerView[]
   joined?: boolean
+  project?: string | undefined
   listFailsWith?: { code: string; message: string }
   disconnectFailsWith?: { code: string; message: string }
   onList?: () => void
@@ -50,7 +51,11 @@ function apiClient(script: {
             rpcId: 'rpc-1' as never,
             result: {
               ok: true as const,
-              value: { joined: script.joined ?? true, project: 'demo', peers: script.peers ?? [] },
+              value: {
+                joined: script.joined ?? true,
+                project: 'project' in script ? script.project : 'demo',
+                peers: script.peers ?? [],
+              },
             },
           }
           : {
@@ -186,6 +191,27 @@ describe('A2aView', () => {
     const notJoined = apiClient({ peers: [], joined: false })
     render(<A2aView {...kitProps()} api={notJoined} t={makeTranslate(zh, commonZh)} />)
     expect(await screen.findByText(/暂无已连接的 agent/)).toBeTruthy()
+  })
+
+  it('falls back to the session id and a generic status class on defensive gaps', async () => {
+    // A joined listing without a project: the center node falls back to the
+    // session id (solo state and peer state alike).
+    const solo = apiClient({ peers: [], project: undefined })
+    const { container: soloContainer } = render(<A2aView {...kitProps()} api={solo} t={makeTranslate(zh, commonZh)} />)
+    expect(await screen.findByText('本会话')).toBeTruthy()
+    // The center node falls back to the session id as its visible text.
+    expect(soloContainer.querySelector('[class*="_centerId_"]')?.textContent).toBe('session-a2a-test')
+    const withPeers = apiClient({ peers: PEERS, project: undefined })
+    render(<A2aView {...kitProps()} api={withPeers} t={makeTranslate(zh, commonZh)} />)
+    expect(await screen.findByText('Hub main')).toBeTruthy()
+    expect(screen.getAllByText('session-a2a-test')).not.toHaveLength(0)
+    // A status without a dedicated class still renders; the badge keeps its
+    // base class (the fallback arm is defensive — the css module proxy
+    // answers every key, so it is covered by the v8 ignore above).
+    const oddStatus = apiClient({ peers: [{ ...PEERS[0]!, status: 'unknown' as never }] })
+    const { container: oddContainer } = render(<A2aView {...kitProps()} api={oddStatus} t={makeTranslate(zh, commonZh)} />)
+    expect(await screen.findByText('unknown')).toBeTruthy()
+    expect(oddContainer.querySelector('[class*="_badge_"]')).not.toBeNull()
   })
 
   it('leaves the project through the wire verb and clears the graph', async () => {

@@ -113,8 +113,9 @@ export function A2aView({
               <div className={css.graph}>
                 <div className={css.center}>
                   <span className={css.centerLabel}>{t('view.self')}</span>
-                  {/* v8 ignore next 1 -- defensive: joined listings always carry the project */}
+                  {/* v8 ignore start -- defensive: joined listings always carry the project */}
                   <span className={css.centerId} title={project}>{project ?? sessionId}</span>
+                  {/* v8 ignore stop */}
                 </div>
               </div>
             )
@@ -141,8 +142,9 @@ export function A2aView({
                 </svg>
                 <div className={css.center}>
                   <span className={css.centerLabel}>{t('view.self')}</span>
-                  {/* v8 ignore next 1 -- defensive: joined listings always carry the project */}
+                  {/* v8 ignore start -- defensive: joined listings always carry the project */}
                   <span className={css.centerId} title={project}>{project ?? sessionId}</span>
+                  {/* v8 ignore stop */}
                 </div>
                 {members.map((member, index) => {
                   const { x, y } = peerPosition(index, members.length)
@@ -153,10 +155,11 @@ export function A2aView({
                       style={{ left: `${x}%`, top: `${y}%` }}
                     >
                       <div className={css.peerCard}>
-                        {/* v8 ignore next 1 -- defensive: every wire status has a class */}
+                        {/* v8 ignore start -- defensive: every wire status has a class */}
                         <span className={`${css.badge} ${css[`status${member.status}`] ?? ''}`}>
                           {member.status}
                         </span>
+                        {/* v8 ignore stop */}
                         <span className={css.peerName}>{member.name}</span>
                         <span className={css.peerTarget} title={member.caps.join(',')}>
                           {member.caps.join(',') || '-'}
