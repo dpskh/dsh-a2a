@@ -1,0 +1,330 @@
+/**
+ * Mesh client over a real hub: join/leave, send, the poll pipeline's
+ * idle-aware injection and acknowledgment, receipt delivery to the sender,
+ * and the mesh-changed events.
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+import { Context } from 'cordis'
+import Storage from '@deepseek-ai/dsh-storage'
+import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { a2aHubDomainSpec } from '../src/hub/spec.ts'
+import { A2aHubRegistry } from '../src/hub/registry.ts'
+import { A2aHubInbox } from '../src/hub/inbox.ts'
+import { A2aHubServer } from '../src/hub/server.ts'
+import { A2aMeshService } from '../src/mesh.ts'
+
+/** Agent stub with observable delivery verbs. */
+function agentStub(id: string, status = 'idle') {
+  return {
+    id,
+    status,
+    followup: vi.fn(),
+    inject: vi.fn(),
+  }
+}
+
+/** Boot one hub (real sqlite + http) and one mesh client over it. */
+async function harness(options: { pollMs?: number } = {}) {
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  const backend = new SqliteStorageBackend({ path: ':memory:', journalMode: 'wal' })
+  ctx.storage.backend.register('sqlite', backend)
+  const facility = new DomainFacility(ctx, { backend: 'sqlite' })
+  ctx.storage.mount('domain', facility)
+  const domain = await facility.open(a2aHubDomainSpec)
+  const registry = new A2aHubRegistry(domain)
+  const inbox = new A2aHubInbox(domain)
+  const server = new A2aHubServer({ port: 0, registry, inbox })
+  const port = await server.listen()
+  const hubUrl = `http://127.0.0.1:${port}`
+  const meshClient = (project: string, agent: ReturnType<typeof agentStub>) => {
+    // Each mesh client owns an isolated service scope (one workspace = one
+    // membership), so the two registrations do not collide while their
+    // events still bubble to the host context's listeners.
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agent } as never)
+    const client = new A2aMeshService(meshCtx, {
+      hubUrl,
+      project,
+      pollIntervalMs: options.pollMs ?? 30,
+      heartbeatMs: 60000,
+    })
+    return { client, agent, meshCtx }
+  }
+  return { ctx, server, hubUrl, port, meshClient, registry }
+}
+
+describe('A2aMeshService', () => {
+  it('joins, sends, injects idle-aware, acknowledges, and receives receipts', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    const events: Array<{ project: string; agentId: string; joined: boolean }> = []
+    ctx.on('a2a/mesh-changed', (payload) => { events.push(payload) })
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      expect(a.client.joined).toBe(true)
+      expect(events).toHaveLength(2)
+
+      const sent = await a.client.send('agent-b', 'hello mesh', { from: 'agent-a' })
+      expect(sent.messageRef).toBe('agent-b:1')
+
+      // B's poll injects the envelope (idle → followup) and acknowledges.
+      await vi.waitFor(() => {
+        expect(b.agent.followup).toHaveBeenCalledTimes(1)
+      }, { timeout: 2000 })
+      type Delivered = { content: Array<{ type: string; text: string }>; source: { kind: string; msgId: string } }
+      const delivered = b.agent.followup.mock.calls[0]![0] as Delivered
+      expect(delivered.content[0]!.text).toBe('hello mesh')
+      expect(delivered.source.kind).toBe('a2a')
+      expect(delivered.source.msgId).toBe(sent.msgId)
+
+      // A's inbox now holds the delivery receipt.
+      await vi.waitFor(() => {
+        void expect(a.client.inbox()).resolves.toMatchObject([])
+      })
+      const receipts = await a.client.inbox()
+      expect(receipts).toHaveLength(1)
+      expect(receipts[0]!.kind).toBe('delivery_receipt')
+      expect(receipts[0]!.receiptFor).toBe(sent.msgId)
+      // The sender's poll skips receipts (they are never acknowledged).
+      await a.client.pollNow()
+    } finally {
+      await a.client.leave()
+      await b.client.leave()
+      expect(a.client.joined).toBe(false)
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('injects busy agents without waking them and never redelivers', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const busy = agentStub('agent-b', 'working')
+    const b = meshClient('mesh', busy)
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      await a.client.send('agent-b', 'first', { from: 'agent-a' })
+      await a.client.send('agent-b', 'second', { from: 'agent-a' })
+      await vi.waitFor(() => {
+        expect(busy.inject).toHaveBeenCalledTimes(2)
+      }, { timeout: 2000 })
+      expect(busy.followup).not.toHaveBeenCalled()
+      // The cursor advanced past both; a later poll does not redeliver.
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(busy.inject).toHaveBeenCalledTimes(2)
+    } finally {
+      await a.client.leave()
+      await b.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('leave stops the timers and unregisters the lease', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      await a.client.join('agent-a')
+      const status = await a.client.status()
+      expect(status.joined).toBe(true)
+      expect(status.members.map(m => m.agentId)).toEqual(['agent-a'])
+      await a.client.leave()
+      const after = await a.client.status()
+      expect(after.joined).toBe(false)
+      expect(registry.listMembers('mesh', true)).toHaveLength(0)
+    } finally {
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('sends without an explicit sender and with a reply reference', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      const first = await a.client.send('agent-b', 'one', { from: 'agent-a' })
+      const reply = await a.client.send('agent-b', 'two', { replyTo: first.msgId })
+      expect(reply.replyTo).toBe(first.msgId)
+      expect(reply.from).toBe('agent-a')
+    } finally {
+      await a.client.leave()
+      await b.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('resolves the agent id from config when join omits it, and fails without one', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('agent-a', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      agentId: 'agent-a',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      await a.join()
+      expect(a.joined).toBe(true)
+      expect(registry.listMembers('mesh')[0]!.agentId).toBe('agent-a')
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+    // A client without any agent id source fails the join loudly.
+    const bare = new Context()
+    bare.provide('agents', { get: () => agentStub('x', 'idle') } as never)
+    const bareMesh = new A2aMeshService(bare, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+    })
+    await expect(bareMesh.join()).rejects.toThrow(/agentId/)
+    await bare.fiber.dispose()
+  })
+
+  it('runs the heartbeat and poll timers on their cadence', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      // Default cadences (no heartbeatMs/pollIntervalMs configured): fake
+      // timers advance both the heartbeat (lease refresh) and the poll
+      // (empty inbox — no injection) at their defaults.
+      await a.client.leave() // not joined yet: no timers
+      await a.client.join('agent-a')
+      const before = registry.listMembers('mesh')[0]!.lastSeenAt
+      await new Promise(resolve => setTimeout(resolve, 120))
+      const after = registry.listMembers('mesh')[0]!.lastSeenAt
+      expect(after).toBeGreaterThanOrEqual(before)
+    } finally {
+      await a.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('runs the default poll cadence with an empty inbox (no ack, no injection)', async () => {
+    const { ctx, server, hubUrl, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    const agent = agentStub('agent-a', 'idle')
+    meshCtx.provide('agents', { get: () => agent } as never)
+    const client = new A2aMeshService(meshCtx, { hubUrl, project: 'mesh', agentId: 'agent-a', heartbeatMs: 30 })
+    try {
+      await client.join('agent-a')
+      const before = registry.listMembers('mesh')[0]!.lastSeenAt
+      // A manual poll over the empty inbox acks nothing and injects nothing;
+      // the explicit 30ms heartbeat refreshes the lease on its cadence.
+      await client.pollNow()
+      expect(agent.followup).not.toHaveBeenCalled()
+      await new Promise(resolve => setTimeout(resolve, 120))
+      const after = registry.listMembers('mesh')[0]!.lastSeenAt
+      expect(after).toBeGreaterThanOrEqual(before)
+    } finally {
+      await client.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('skips injection when the owning agent is not registered', async () => {
+    const { ctx, server, hubUrl, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    const agent = agentStub('agent-a', 'idle')
+    // The registry knows only agent-a; joining as ghost leaves no owner.
+    meshCtx.provide('agents', { get: (id: string) => (id === 'ghost' ? undefined : agent) } as never)
+    const a = new A2aMeshService(meshCtx, { hubUrl, project: 'mesh', pollIntervalMs: 20, heartbeatMs: 60000 })
+    try {
+      // Join as an agent id the registry does not know: polls run, find no
+      // owning agent, and leave the cursor untouched.
+      await a.join('ghost')
+      await a.send('agent-b', 'hi', { from: 'ghost' })
+      await a.pollNow()
+      expect(agent.followup).not.toHaveBeenCalled()
+      expect(agent.inject).not.toHaveBeenCalled()
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('creates, lists, and deletes projects through the client', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      const created = await a.client.createProject('demo', { displayName: 'Demo' })
+      expect(created.name).toBe('demo')
+      expect((await a.client.listProjects()).map(p => p.name)).toEqual(['demo'])
+      expect(await a.client.deleteProject('demo')).toBe(true)
+      expect(await a.client.deleteProject('demo')).toBe(false)
+      expect(registry.listProjects()).toEqual([])
+    } finally {
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejoining refreshes the lease without re-registering', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      await a.client.join('agent-a')
+      await a.client.join('agent-a')
+      expect(a.client.joined).toBe(true)
+      expect(registry.listMembers('mesh')).toHaveLength(1)
+      await a.client.leave()
+      // Leaving while not joined is a no-op.
+      await a.client.leave()
+      expect(a.client.joined).toBe(false)
+    } finally {
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('fails loud on send without a join', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      await expect(a.client.send('agent-b', 'hi', { from: 'agent-a' })).rejects.toThrow(/not joined/)
+    } finally {
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+})

@@ -1,319 +1,203 @@
 /**
- * The A2A command surface: `/a2a` (usage), `/a2a start` (expose this agent as
- * an A2A endpoint and print a join code), and `/a2a join <code>` (register the
- * peer described by a join code). Joining decides the transport by comparing
- * the code's host/port with the local server's: identical means the peer is an
- * agent in this process (`local`, routed through `ctx.agents`), anything else
- * means another process (`http`).
+ * The A2A command surface (0.2 mesh): `/a2a` subcommands for the hub,
+ * projects, membership, sending, and one-off inbox inspection. Every
+ * delivery path is passive — replies arrive as injected turns, never by
+ * polling after send.
  * @module @dpskh/a2a/commands
  */
 
 import type { Context } from 'cordis'
-import { A2aError } from './error.ts'
-import { A2aPeerId } from './brand.ts'
-import { A2A_AGENT_CARD_PATH, A2A_LOCAL_CLIENT_PROVIDER_ID } from './constants.ts'
-import type { A2aPeer } from './types.ts'
-import { serverPlugin } from './server.ts'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import type { CommandInvocation } from '@deepseek-ai/dsh-commands'
-import { A2A_LOCAL_CARD_PREFIX, A2aLocalClientProvider } from './local.ts'
-import { decodeJoinCode, encodeJoinCode, type A2aJoinCodePayload } from './join-code.ts'
+import type { A2aMeshService } from './mesh.ts'
+import { ASYNC_REPLY_GUIDANCE } from './mesh.ts'
 
-/** One bound A2A endpoint of this process. */
-interface LocalEndpoint {
-  /** Bind host of the local server. */
-  readonly host: string
-  /** Bound TCP port of the local server. */
-  readonly port: number
-}
-
-/** Plugin config for the command surface. */
-export interface A2aCommandsConfig {
-  /** Bind host used when `/a2a start` auto-mounts the local server. */
-  readonly host?: string
-  /** Bind port for auto-mount; `0` asks the OS for an ephemeral port. */
-  readonly port?: number
-  /** Bearer apiKey for an auto-mounted local server. */
-  readonly apiKey?: string
-}
-
-/** Command handler outcome; the UI renders `text` directly. */
+/** One registered command's outcome; the UI renders `text` directly. */
 export type A2aCommandResult = { readonly kind: 'success'; readonly text: string } | { readonly kind: 'error'; readonly text: string }
 
-/**
- * Register `/a2a`, `/a2a start`, and `/a2a join` on `ctx.commands`.
- * @param ctx - Cordis context carrying the a2a seams and command registry.
- * @param config - command-surface config.
- * @returns the disposer that unregisters the command and its dynamic peers.
- */
-export function applyCommands(ctx: Context, config: A2aCommandsConfig): () => void {
-  const resolved = {
-    host: config.host ?? '127.0.0.1',
-    port: config.port ?? 0,
-    ...config.apiKey !== undefined ? { apiKey: config.apiKey } : {},
-  }
-  let local: LocalEndpoint | undefined
-  let localProvider: A2aLocalClientProvider | undefined
-  let providerDisposer: (() => void) | undefined
-  const peerDisposers: Array<() => void> = []
-
-  // Record the server's bound port whenever one starts, so `/a2a start`
-  // reuses a configured server instead of mounting a second one.
-  const onServerStarted = ctx.on('a2a/server-started', (port) => {
-    local = { host: resolved.host, port }
-  })
-
-  const ensureProvider = (): A2aLocalClientProvider => {
-    if (localProvider !== undefined) return localProvider
-    const provider = new A2aLocalClientProvider({
-      ctx,
-      // `agents` is optional (a workspace may use A2A without any agent);
-      // `ctx.get` reads the global store instead of the inject proxy.
-      resolveAgent: agentId => ctx.get('agents')?.get(SessionId(agentId)),
-    })
-    providerDisposer = ctx.a2aClients.registerClientProvider(provider)
-    localProvider = provider
-    return provider
-  }
-
-  const commands = ctx.get('commands')
-  const unregister = commands === undefined
-    ? () => {}
-    : commands.register({
-      name: 'a2a',
-      description: 'Expose this workspace as an A2A agent or join another one',
-      input: { hint: 'start | join <code>' },
-      handler: invocation => handleA2a(invocation, {
-        ctx,
-        resolved,
-        local: () => local,
-        setLocal: (endpoint) => { local = endpoint },
-        ensureProvider,
-        registerPeer: (peer) => {
-          peerDisposers.push(ctx.a2aPeers.registerPeer(peer))
-        },
-      }),
-    })
-  return () => {
-    onServerStarted()
-    unregister()
-    for (const dispose of peerDisposers.splice(0)) dispose()
-    providerDisposer?.()
-    providerDisposer = undefined
-    localProvider = undefined
-  }
-}
-
-/** Handler context shared by the command branches. */
-interface CommandEnv {
-  readonly ctx: Context
-  readonly resolved: { host: string; port: number; apiKey?: string }
-  readonly local: () => LocalEndpoint | undefined
-  readonly setLocal: (endpoint: LocalEndpoint) => void
-  readonly ensureProvider: () => A2aLocalClientProvider
-  readonly registerPeer: (peer: A2aPeer) => void
-}
-
-/** Dispatch one `/a2a ...` invocation. */
-async function handleA2a(invocation: CommandInvocation, env: CommandEnv): Promise<A2aCommandResult> {
-  const [verb, ...rest] = invocation.rawInput.trim().split(/\s+/)
-  if (verb === '') {
-    return {
-      kind: 'success',
-      text: 'a2a — agent-to-agent collaboration\n\n'
-        + '  /a2a start         expose this workspace and print a join code\n'
-        + '  /a2a join <code>    join the workspace described by a join code',
+/** Parse `--flag` / `--flag=value` / `--flag value` style arguments. */
+function parseArgs(raw: string): { positional: string[]; flags: Record<string, string | true> } {
+  const tokens = raw.trim().length === 0 ? [] : raw.trim().split(/\s+/)
+  const positional: string[] = []
+  const flags: Record<string, string | true> = {}
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
+    if (token === undefined) break
+    if (!token.startsWith('--')) {
+      positional.push(token)
+      continue
+    }
+    const equals = token.indexOf('=')
+    if (equals > 2) {
+      flags[token.slice(2, equals)] = token.slice(equals + 1)
+      continue
+    }
+    const key = token.slice(2)
+    const next = tokens[index + 1]
+    if (next !== undefined && !next.startsWith('--')) {
+      flags[key] = next
+      index++
+    } else {
+      flags[key] = true
     }
   }
-  if (verb === 'start') return startA2a(invocation, env)
-  if (verb === 'join') {
-    const code = rest.join('').trim()
-    if (code === '') {
-      return { kind: 'error', text: '/a2a join requires a join code: /a2a join <code>' }
-    }
-    return joinA2a(code, env, String(invocation.agent.id))
-  }
-  return { kind: 'error', text: `unknown a2a verb "${verb}"; try /a2a start or /a2a join <code>` }
+  return { positional, flags }
 }
 
-/** `/a2a start`: ensure the local server is up and print its join code. */
-async function startA2a(invocation: CommandInvocation, env: CommandEnv): Promise<A2aCommandResult> {
-  const known = env.local()
-  if (known !== undefined) {
-    return joinCodeMessage(invocation, env.resolved, known)
-  }
-  const mounted = await mountLocalServer(invocation, env)
-  /* v8 ignore next 1 -- defensive: cordis never propagates async effect startup errors */
-  if (mounted.kind === 'error') return mounted
-  return joinCodeMessage(invocation, env.resolved, mounted.endpoint)
+/** One string flag or `undefined`. */
+function flagValue(flags: Record<string, string | true>, name: string): string | undefined {
+  const value = flags[name]
+  return typeof value === 'string' ? value : undefined
 }
 
-/** Mount the inbound a2a-server for the invoking agent and wait for its port. */
-async function mountLocalServer(
-  invocation: CommandInvocation,
-  env: CommandEnv,
-): Promise<{ kind: 'success'; endpoint: LocalEndpoint } | { kind: 'error'; text: string }> {
-  const agentId = String(invocation.agent.id)
-  let timer: NodeJS.Timeout | undefined
-  const started = new Promise<number>((resolve, reject) => {
-    /* v8 ignore next 4 -- defensive: the server plugin always reports its port */
-    timer = setTimeout(() => {
-      reject(new Error('a2a server did not report a port within 10s'))
-    }, 10_000)
-    env.ctx.on('a2a/server-started', (port) => {
-      clearTimeout(timer)
-      resolve(port)
-    })
-  })
-  try {
-    await env.ctx.plugin(serverPlugin, {
-      agentId,
-      host: env.resolved.host,
-      port: env.resolved.port,
-      ...env.resolved.apiKey !== undefined ? { apiKey: env.resolved.apiKey } : {},
-    })
-  }
-  /* v8 ignore next 3 -- defensive: cordis logs async effect failures instead of rejecting ctx.plugin */
-  catch (error) {
-    clearTimeout(timer)
-    return { kind: 'error', text: `failed to start the a2a server: ${String(error)}` }
-  }
-  let port: number | undefined
-  /* v8 ignore next 5 -- defensive: the started promise only rejects on the timeout above */
-  try {
-    port = await started
-  } catch {
-    return { kind: 'error', text: 'the a2a server did not report a bound port' }
-  }
-  const endpoint = { host: env.resolved.host, port }
-  env.setLocal(endpoint)
-  return { kind: 'success', endpoint }
+function usage(): string {
+  return [
+    'A2A mesh (hub-based):',
+    '/a2a hub status',
+    '/a2a project create <name> [--display <text>] [--desc <text>]',
+    '/a2a project list',
+    '/a2a project delete <name>',
+    '/a2a join <project> [--as <agentId>]',
+    '/a2a leave',
+    '/a2a list [--all]',
+    '/a2a send <agentId> <text...> [--reply-to <msgId>]',
+    '/a2a inbox',
+  ].join('\n')
 }
 
-/** Render the join code for the current endpoint. */
-function joinCodeMessage(
-  invocation: CommandInvocation,
-  resolved: { host: string; port: number; apiKey?: string },
-  endpoint: LocalEndpoint,
-): { kind: 'success'; text: string } {
-  const payload: A2aJoinCodePayload = {
-    agentId: String(invocation.agent.id),
-    host: endpoint.host,
-    port: endpoint.port,
-    ...resolved.apiKey !== undefined ? { apiKey: resolved.apiKey } : {},
-  }
-  const code = encodeJoinCode(payload)
-  return {
-    kind: 'success',
-    text: `a2a endpoint ready: ${endpoint.host}:${endpoint.port} (agent ${payload.agentId})\n\njoin code:\n${code}`,
-  }
+interface MemberRow {
+  readonly agentId: string
+  readonly status: string
+  readonly pid: number
+  readonly cwd: string
+  readonly caps: readonly string[]
+  readonly displayName?: string
+}
+
+function formatMembers(members: readonly MemberRow[]): string {
+  if (members.length === 0) return '(no members)'
+  return members
+    .map(member => `- ${member.agentId}\t${member.status}\tpid=${member.pid}\tcwd=${member.cwd}\t${member.displayName ?? '-'}\tcaps=${member.caps.join(',') || '-'}`)
+    .join('\n')
 }
 
 /**
- * `/a2a join <code>`: decode, decide the transport, and register the peer.
- * Local joins are bidirectional: besides registering the peer, the invoking
- * agent is registered as a local peer of its own, so the joined agent can
- * initiate conversations back (both directions share this process's peer
- * registry and the a2a-local transport routes through `ctx.agents`).
- * @param code - the join code from the peer's `/a2a start`.
- * @param env - the command environment.
- * @param callerAgentId - id of the invoking agent, registered as the local
- *   peer the joined agent can reach this side with.
+ * Handle one `/a2a` invocation against the mesh service.
+ * @param mesh - the mesh client service.
+ * @param agentId - the invoking agent's session id.
+ * @param rawInput - the subcommand line.
+ * @returns the command outcome.
  */
-function joinA2a(
-  code: string,
-  env: CommandEnv,
-  callerAgentId: string,
-): A2aCommandResult {
-  let payload: A2aJoinCodePayload
+export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput: string): Promise<A2aCommandResult> {
+  const { positional, flags } = parseArgs(rawInput)
+  const command = positional[0] ?? ''
   try {
-    payload = decodeJoinCode(code)
+    switch (command) {
+      case 'hub': {
+        if (positional[1] === 'status') {
+          const status = await mesh.status()
+          return {
+            kind: 'success',
+            text: status.joined
+              ? `Joined ${status.project} as ${status.agentId}\n${formatMembers(status.members)}`
+              : 'Not joined. Use /a2a join <project> to join a mesh project.',
+          }
+        }
+        return { kind: 'error', text: usage() }
+      }
+      case 'project': {
+        const name = positional[2]
+        if (positional[1] === 'create') {
+          if (name === undefined) return { kind: 'error', text: 'usage: /a2a project create <name>' }
+          const displayName = flagValue(flags, 'display')
+          const description = flagValue(flags, 'desc')
+          const project = await mesh.createProject(name, {
+            ...(displayName === undefined ? {} : { displayName }),
+            ...(description === undefined ? {} : { description }),
+          })
+          return { kind: 'success', text: `Created A2A project ${project.name}` }
+        }
+        if (positional[1] === 'delete') {
+          if (name === undefined) return { kind: 'error', text: 'usage: /a2a project delete <name>' }
+          const deleted = await mesh.deleteProject(name)
+          return { kind: 'success', text: deleted ? `Deleted A2A project ${name}` : `A2A project ${name} does not exist` }
+        }
+        if (positional[1] === 'list') {
+          const projects = await mesh.listProjects()
+          return { kind: 'success', text: projects.length === 0 ? 'No A2A projects.' : projects.map(project => `- ${project.name}`).join('\n') }
+        }
+        return { kind: 'error', text: usage() }
+      }
+      case 'join': {
+        const project = positional[1]
+        if (project === undefined) return { kind: 'error', text: 'usage: /a2a join <project> [--as <agentId>]' }
+        const status = await mesh.join(flagValue(flags, 'as') ?? agentId)
+        return {
+          kind: 'success',
+          text: `Joined ${status.project} as ${status.agentId}\n${formatMembers(status.members)}`,
+        }
+      }
+      case 'leave': {
+        const status = await mesh.leave()
+        return { kind: 'success', text: status.joined ? 'Left the project.' : 'Not joined.' }
+      }
+      case 'list': {
+        const status = await mesh.status()
+        if (!status.joined) return { kind: 'error', text: 'Not joined. Use /a2a join <project> first.' }
+        return { kind: 'success', text: formatMembers(status.members) }
+      }
+      case 'send': {
+        const to = positional[1]
+        const text = positional.slice(2).join(' ')
+        if (to === undefined || text.trim() === '') {
+          return { kind: 'error', text: 'usage: /a2a send <agentId> <text...>' }
+        }
+        const replyTo = flagValue(flags, 'reply-to')
+        const envelope = await mesh.send(to, text, {
+          from: agentId,
+          ...(replyTo === undefined ? {} : { replyTo }),
+        })
+        return {
+          kind: 'success',
+          text: `Queued for ${envelope.to} ref=${envelope.messageRef} msg=${envelope.msgId}\n${ASYNC_REPLY_GUIDANCE}`,
+        }
+      }
+      case 'inbox': {
+        const envelopes = await mesh.inbox()
+        if (envelopes.length === 0) return { kind: 'success', text: '(empty inbox)' }
+        return {
+          kind: 'success',
+          text: envelopes
+            .map(envelope => `[${envelope.kind}] ref=${envelope.messageRef} from=${envelope.from} msg=${envelope.msgId}\n${envelope.text}`)
+            .join('\n'),
+        }
+      }
+      default:
+        return { kind: 'error', text: usage() }
+    }
   } catch (error) {
     return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
   }
-  const endpoint = env.local()
-  const isLocal = endpoint !== undefined
-    && endpoint.host === payload.host
-    && endpoint.port === payload.port
-  if (isLocal) {
-    return joinLocal(payload, env, callerAgentId)
-  }
-  return joinHttp(payload, env)
 }
+
+/** Cordis plugin name of the command surface. */
+export const name = 'a2a-commands'
+
+/** The mesh service and command registry must be present before activation. */
+export const inject = ['a2aMesh', 'commands']
 
 /**
- * Register an in-process peer routed through `ctx.agents`. The invoking
- * agent is registered alongside (idempotently), so the joined agent's
- * `a2a_peers` lists this side and it can start conversations back.
- * @param payload - the decoded join-code endpoint.
- * @param env - the command environment.
- * @param callerAgentId - id of the invoking agent; registered as the local
- *   peer the joined agent can reach this side with.
+ * Register `/a2a` on `ctx.commands`. Cordis activates this plugin only after
+ * both the mesh service and the command registry exist.
+ * @param ctx - Cordis context carrying the command registry and mesh service.
  */
-function joinLocal(payload: A2aJoinCodePayload, env: CommandEnv, callerAgentId: string): A2aCommandResult {
-  // `agents` is optional; `ctx.get` reads the global store instead of the
-  // inject proxy, so a workspace without agents fails with a clear message.
-  const agent = env.ctx.get('agents')?.get(SessionId(payload.agentId))
-  if (agent === undefined) {
-    return { kind: 'error', text: `agent "${payload.agentId}" is not registered in this process` }
-  }
-  env.ensureProvider()
-  const name = payload.workspace ?? payload.agentId
-  env.registerPeer({
-    id: A2aPeerId(name),
-    name,
-    cardUrl: `${A2A_LOCAL_CARD_PREFIX}${payload.agentId}`,
-    transport: 'local',
+export function apply(ctx: Context): void {
+  const commands = ctx.get('commands') as { register(options: unknown, handler: unknown): () => void }
+  const mesh = ctx.get('a2aMesh') as A2aMeshService
+  const dispose = commands.register({
+    name: 'a2a',
+    description: 'A2A mesh: hub, projects, membership, and messaging',
+    input: { hint: '<subcommand>' },
+  }, (invocation: { agent: { id: string }; rawInput: string }) => {
+    return handleA2a(mesh, invocation.agent.id, invocation.rawInput)
   })
-  // The joined agent can answer back only if this side is a peer too; skip
-  // when the caller already registered itself (idempotent repeat joins).
-  if (env.ctx.a2aPeers.get(A2aPeerId(callerAgentId)) === undefined) {
-    env.registerPeer({
-      id: A2aPeerId(callerAgentId),
-      name: callerAgentId,
-      cardUrl: `${A2A_LOCAL_CARD_PREFIX}${callerAgentId}`,
-      transport: 'local',
-    })
-  }
-  return { kind: 'success', text: `joined ${name} (local agent ${payload.agentId}); ${name} can now reach you back as ${callerAgentId}` }
+  ctx.effect(() => () => { dispose() }, 'a2a-commands.disposer')
 }
-
-/** Register a remote peer over the HTTP wire. */
-function joinHttp(payload: A2aJoinCodePayload, env: CommandEnv): A2aCommandResult {
-  const name = payload.workspace ?? payload.agentId
-  env.registerPeer({
-    id: A2aPeerId(name),
-    name,
-    cardUrl: `http://${payload.host}:${payload.port}${A2A_AGENT_CARD_PATH}`,
-    transport: 'http',
-    ...payload.apiKey !== undefined ? { token: payload.apiKey } : {},
-  })
-  return { kind: 'success', text: `joined ${name} (http ${payload.host}:${payload.port})` }
-}
-
-/** Re-exported for tests.
- * @param code - a join code string.
- * @returns the decoded endpoint payload.
- */
-export function decodeJoinCodeForTest(code: string): A2aJoinCodePayload {
-  return decodeJoinCode(code)
-}
-
-/** Re-exported for tests.
- * @param payload - the endpoint descriptor.
- * @returns the encoded join code string.
- */
-export function encodeJoinCodeForTest(payload: A2aJoinCodePayload): string {
-  return encodeJoinCode(payload)
-}
-
-/** Error helper used by tests.
- * @param error - a thrown value.
- * @returns whether the error is an `A2A_CLIENT_JOIN` failure.
- */
-export function isJoinError(error: unknown): boolean {
-  return error instanceof A2aError && error.code === 'A2A_CLIENT_JOIN'
-}
-
-/** Provider id constant re-exported for tests. */
-export const LOCAL_PROVIDER_ID = A2A_LOCAL_CLIENT_PROVIDER_ID

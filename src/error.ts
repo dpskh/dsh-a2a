@@ -24,6 +24,11 @@ export type A2aErrorCode =
   | 'A2A_INVALID_MESSAGE'
   | 'A2A_INVALID_PAYLOAD'
   | 'A2A_INVALID_JSONRPC'
+  | 'A2A_BAD_REQUEST'
+  | 'A2A_REGISTRY'
+  | 'A2A_MESSAGE_ID_CONFLICT'
+  | 'A2A_OUT_OF_ORDER_ACK'
+  | 'A2A_UNKNOWN_MESSAGE'
 
 /**
  * A wire-format or registry failure in the a2a seam.

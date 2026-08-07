@@ -1,53 +1,38 @@
 /**
- * Connection-graph projection: explicit transports map 1:1, a legacy peer
- * without one falls back to its card-url scheme, local peers expose the
- * in-process agent id, http peers expose host:port, and a malformed http
- * endpoint stays visible instead of failing the listing.
+ * Connection-graph projection of mesh members.
  */
 
 import { describe, expect, it } from 'vitest'
-import { A2aPeerId } from '../src/brand.ts'
 import { peerView } from '../src/view.ts'
-import type { A2aPeer } from '../src/types.ts'
+import type { A2aMember } from '../src/hub/types.ts'
 
-function peer(overrides: Partial<A2aPeer> & Pick<A2aPeer, 'cardUrl'>): A2aPeer {
+function member(overrides: Partial<A2aMember> = {}): A2aMember {
   return {
-    id: A2aPeerId('peer-1'),
-    name: 'tarkio',
+    agentId: 'agent-a',
+    project: 'mesh',
+    cwd: '/w',
+    pid: 1,
+    caps: [],
+    joinedAt: 0,
+    lastSeenAt: 0,
+    status: 'online',
     ...overrides,
   }
 }
 
 describe('peerView', () => {
-  it('projects a local peer to its in-process agent id', () => {
-    expect(peerView(peer({ cardUrl: 'dsh-local://main', transport: 'local' }))).toEqual({
-      id: 'peer-1',
-      name: 'tarkio',
-      transport: 'local',
-      target: 'main',
+  it('projects a member with display name and caps', () => {
+    expect(peerView(member({ displayName: 'Agent A', caps: ['shell'], status: 'stale' }))).toEqual({
+      id: 'agent-a',
+      name: 'Agent A',
+      transport: 'hub',
+      target: 'mesh',
+      status: 'stale',
+      caps: ['shell'],
     })
   })
 
-  it('projects an http peer to its endpoint host:port', () => {
-    expect(peerView(peer({ cardUrl: 'http://127.0.0.1:4319/', transport: 'http' }))).toEqual({
-      id: 'peer-1',
-      name: 'tarkio',
-      transport: 'http',
-      target: '127.0.0.1:4319',
-    })
-  })
-
-  it('derives the transport from the card-url scheme when it is not explicit', () => {
-    expect(peerView(peer({ cardUrl: 'dsh-local://main' })).transport).toBe('local')
-    expect(peerView(peer({ cardUrl: 'https://agent.example.com' })).transport).toBe('http')
-  })
-
-  it('keeps a malformed http endpoint visible as the raw card url', () => {
-    expect(peerView(peer({ cardUrl: 'not a url', transport: 'http' }))).toEqual({
-      id: 'peer-1',
-      name: 'tarkio',
-      transport: 'http',
-      target: 'not a url',
-    })
+  it('falls back to the agent id as the display name', () => {
+    expect(peerView(member()).name).toBe('agent-a')
   })
 })

@@ -6,8 +6,6 @@
 /* jscpd:ignore-start */
 import type { Context } from 'cordis'
 import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'
-import type { A2aPeer } from './types.ts'
-import type { A2aPeerId } from './brand.ts'
 
 const PACKAGE_NAME = '@dpskh/a2a'
 
@@ -16,28 +14,24 @@ export const name = 'a2a-invariant'
 /** Service required before the companion can reserve package ownership. */
 export const inject = ['invariants']
 
-/** Assert that a peer event payload satisfies the registry contract. */
-function validatePeer(peer: A2aPeer, fail: InvariantFailure): void {
-  if (peer.id.length === 0 || peer.name.length === 0 || peer.cardUrl.length === 0) {
-    fail('a2a peers must carry non-empty id, name, and cardUrl')
-  }
-}
-
 /**
- * Assert the peer event stream stays consistent with the registry contract:
- * every `a2a/peer-added` advertises a well-formed, previously unknown id, and
- * every `a2a/peer-removed` retires an advertised id exactly once.
+ * Assert the mesh membership stream stays well-formed: every
+ * `a2a/mesh-changed` carries a non-empty project and agent id, and the
+ * joined state never flips twice in a row (join when joined, or leave when
+ * not, both indicate a membership bookkeeping bug).
  */
 const install: InvariantInstaller = (ctx: Context, fail: InvariantFailure) => {
-  const peerIds = new Set<string>()
-  ctx.on('a2a/peer-added', (peer) => {
-    validatePeer(peer, fail)
-    if (peerIds.has(peer.id)) fail(`a2a/peer-added repeated peer id ${JSON.stringify(peer.id)}`)
-    peerIds.add(peer.id)
-  }, { global: true })
-  ctx.on('a2a/peer-removed', (id: A2aPeerId) => {
-    if (!peerIds.has(id)) fail(`a2a/peer-removed names unknown peer id ${JSON.stringify(id)}`)
-    peerIds.delete(id)
+  // Per-membership state: one process may host several memberships.
+  const joined = new Map<string, boolean>()
+  ctx.on('a2a/mesh-changed', (payload) => {
+    if (payload.project.length === 0 || payload.agentId.length === 0) {
+      fail('a2a/mesh-changed must carry non-empty project and agentId')
+    }
+    const key = `${payload.project}/${payload.agentId}`
+    if (payload.joined === joined.get(key)) {
+      fail(`a2a/mesh-changed repeated ${payload.joined ? 'join' : 'leave'} state for ${key}`)
+    }
+    joined.set(key, payload.joined)
   }, { global: true })
 }
 

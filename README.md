@@ -1,8 +1,8 @@
-# @dpskh/a2a — Agent2Agent interop for the DeepSeek Harness
+# @dpskh/a2a — Agent2Agent mesh for the DeepSeek Harness
 
 English | [中文](README.zh.md)
 
-One package, one entry plugin. Mounting `@dpskh/a2a` provides the whole A2A capability: the standard [Agent2Agent protocol](https://agent2agent.info) vocabulary (spec 1.0.0, JSON-RPC binding) as typed wire shapes, a boundary-validating codec, the peer and client-transport registries, the HTTP transport, an optional inbound server that bridges A2A tasks onto the main agent's session, the model-facing `a2a_*` tools, and the `/a2a` command surface with join codes. It complements MCP (agent-to-tool) for agent-to-agent work and is the standard interop dialect between harness workspaces; the DSH-private `subagent-dsh-sdk` path remains the deep-control dialect.
+One package, one entry plugin. Mounting `@dpskh/a2a` 0.2 provides the **hub-based A2A mesh**: a durable project/member registry and inbox (over the storage domain), an optional hub HTTP server, the mesh client (join/heartbeat/idle-aware injection/ack), the `a2a_*` tools, and the `/a2a` command surface. Delivery is **at-least-once** with idempotent sends, ordered acknowledgment, and delivery receipts — hub-mesh reliability on a trusted private network.
 
 ## Configuration
 
@@ -10,56 +10,50 @@ One package, one entry plugin. Mounting `@dpskh/a2a` provides the whole A2A capa
 - id: a2a
   name: '@dpskh/a2a'
   config:
-    peers:                    # model-facing tools' remote agents
-      - name: backend
-        cardUrl: http://127.0.0.1:4102/.well-known/agent-card.json
-        # credentialRef: A2A_PEER_BACKEND_TOKEN
-    pollIntervalMs: 1000      # a2a_wait polling
-    waitTimeoutMs: 120000     # a2a_wait default timeout
-    server:                   # optional inbound server
-      agentId: main
+    hub:                      # optional: run the mesh hub server
       host: 127.0.0.1
-      port: 4123
-      apiKey: secret          # omit for an open endpoint
-    timeoutMs: 30000          # HTTP client per-request timeout
+      port: 43123
+    mesh:                     # optional: mesh client
+      hubUrl: http://127.0.0.1:43123
+      project: main
+      agentId: main           # defaults to the joining session's agent id
+      pollIntervalMs: 1000    # inbox poll cadence
+      heartbeatMs: 5000       # lease refresh cadence
 ```
 
-The entry plugin composes child plugins via `ctx.plugin`: the two seam services, the HTTP client transport, the tool family (and `/a2a` commands), and — when `server` is configured — the inbound server. Each child plugin declares its own `inject`, so cordis activates them in dependency order and owns their disposers.
+The hub needs a routed storage backend: mount `@deepseek-ai/dsh-storage`, a backend (`storage-json` or `storage-sqlite`), and `@deepseek-ai/dsh-storage-domain` with the backend routed to the `a2a` domain. The entry plugin composes the hub host service (`ctx.a2aHub`), the mesh client (`ctx.a2aMesh`), and — when a mesh is configured — the tool and command plugins (cordis activates them by their inject dependencies).
 
-## Seams
+## The mesh
 
-- `ctx.a2aPeers` — the remote-agent peer registry: `registerPeer(peer)` (duplicate ids rejected with `A2A_DUPLICATE_PEER`), `list()` / `get(id)`, and `unregisterPeer(id)` for manual disconnects. Lifecycle events: `a2a/peer-added` after each registration commits, `a2a/peer-removed` on disposal. The `a2a-invariant` companion asserts the event stream stays consistent with the registry contract.
-- `ctx.a2aClients` — the client-transport registry: `registerClientProvider(provider)`, with `request`/`stream` resolving the provider per peer. A peer's `transport` field pins the provider (`a2a-http` or `a2a-local`); omitted peers keep the legacy auto-selection.
-
-## Wire vocabulary and codec
-
-Types mirror the camelCase JSON serialization mandated by spec §5.5; enums use the uppercase proto names (`TASK_STATE_*`, `ROLE_USER`/`ROLE_AGENT`). The codec validates at the wire boundary: `parseAgentCard`, `parseTask`, `parseMessage`, `parsePart`, `parseArtifact`, `parseSendMessageRequest`/`parseSendMessageResponse`, `parseGetTaskRequest`, `parseCancelTaskRequest`, `parseSubscribeToTaskRequest`, the push-notification-config parsers, and `parseJsonRpcMessage`, plus `serializeJsonRpcRequest`/`serializeJsonRpcSuccess`/`serializeJsonRpcError` and `a2aErrorNameForCode`. Unknown fields are ignored for forward compatibility; malformed input throws `A2aError` with a shape-family code and a dotted path.
-
-`DSH_EXTENSION_URI` identifies the DSH extension namespace, carried in `metadata[uri]` on messages, tasks, and artifacts (spec §4.6.2) and parsed by `parseDshExtension`. The extension is never `required`, so standard peers ignore it; DSH↔DSH peers use it to correlate tasks and sessions across workspaces.
-
-## Inbound server
-
-When `server` is configured, the main agent (by `agentId`) is exposed over the A2A HTTP transport: the agent card at `/.well-known/agent-card.json`, JSON-RPC at `/rpc` (Bearer `apiKey` when set), SSE streaming, and webhook push notifications (`CreateTaskPushNotificationConfig` family). One A2A task is a message thread on the main agent's session; `SendMessage` creates or continues tasks, `GetTask`/`CancelTask`/`SubscribeToTask` complete the surface, and every state transition can POST a `{ statusUpdate }` webhook. The server emits `a2a/server-started` with the bound port.
+- **Hub** (`ctx.a2aHub`): authoritative project registry, lease-guarded membership (`register`/`heartbeat`/`unregister` — heartbeat and unregister must present the lease token issued at registration, so a stale process cannot refresh a replacement lease), and the durable inbox. Liveness is derived at read time: `online`/`stale`/`offline`.
+- **Inbox**: at-least-once delivery per `(project, recipient)` stream. `msgId` is an idempotency key (retrying the same body returns the original envelope, including after acknowledgment; reusing it for different content fails with `A2A_MESSAGE_ID_CONFLICT`). Reading never advances the cursor; only `inbox.ack` does — one chain slot validates order, records the acknowledgment ledger, advances the cursor, and inserts a `delivery_receipt` into the sender's inbox (receipts are never receipted). Crashes redeliver; consumers deduplicate by `msgId`.
+- **Mesh client** (`ctx.a2aMesh`): join/leave, send, one-off inbox inspection, and the poll pipeline — reads pending envelopes, injects them into the owning session (idle agents get a follow-up turn, busy agents plain context injection), and acknowledges the delivered batch. `a2a/mesh-changed` events announce membership transitions.
 
 ## Tools and commands
 
-The four model-facing tools — `a2a_peers`, `a2a_send`, `a2a_wait`, `a2a_cancel` — delegate threaded conversations to configured peers. The `/a2a` command surface exposes this workspace (`/a2a start` prints a join code: the endpoint descriptor deflate-compressed, CRC32-checksummed, and base58-encoded) and joins others (`/a2a join <code>`), choosing the transport by comparing the code's host/port with the local server's: identical means an in-process peer routed through `ctx.agents` (`a2a-local`), anything else goes over HTTP. Local joins are **bidirectional**: the invoking agent is registered as a local peer of its own, so the joined agent sees it in `a2a_peers` and can start a conversation back without a second join. HTTP joins need the peer side to join this workspace too (each side exposes itself and joins the other). The command surface requires the `commands` service; the tools work without it.
+- `a2a_peers` — list the joined project's members with liveness, pid, cwd, and capabilities.
+- `a2a_send` — queue a mesh message (the reply arrives passively: injected as an "a2a" sourced message — never wait or poll after send).
+- `a2a_inbox` — one-off pending inspection (recovery only).
+- `/a2a hub status`, `/a2a project create|list|delete`, `/a2a join <project> [--as <agentId>]`, `/a2a leave`, `/a2a list [--all]`, `/a2a send <agentId> <text...> [--reply-to <msgId>]`, `/a2a inbox`.
 
 ## Web connection graph
 
-The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) draws a real graph: this session at the center, every registered peer on an orbit around it, and one SVG edge per link, with a manual disconnect per peer. It is a pure consumer of the host gateway's `a2a` domain — `a2a.listPeers` projects the registry through `peerView` (transport, local agent id, or endpoint host:port), `a2a.disconnect` calls `unregisterPeer`. The wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
+The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) draws the mesh: the joined project at the center, every member on an orbit with one SVG edge per membership, liveness badges, and leave actions. It is a pure consumer of the host gateway's `a2a` domain (`a2a.listPeers` / `a2a.disconnect`); the wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
+
+## Trust model
+
+The mesh assumes a fully trusted private network: hub endpoints do not authenticate callers, and caller-supplied project and member identities are trusted claims. Do not expose a hub to the public Internet or an untrusted network.
 
 ## Model Experience
 
-Indirectly, through the four `a2a_*` tools and the `/a2a` command, which project peer ids, task snapshots, replies, and join codes into the conversation.
+Indirectly, through the `a2a_*` tools and the `/a2a` command, which project member ids, message refs, and join outcomes into the conversation, and through the injected inbound envelopes (an "a2a" sourced context/follow-up message per delivered message).
 
 #### KV Cache effect
 
-Prefix-stable while the plugin config and tool definitions are unchanged; peer configuration changes do not alter the schemas.
+Prefix-stable while the plugin config and tool definitions are unchanged; project or membership changes do not alter the schemas.
 
 ## Known Limitations and Deferred Work
 
-- **Text-only messages** — `a2a_send` carries one text message; file and data parts are outbound-deferred.
-- **No inbound artifacts** — remote artifacts arrive as thread history text only.
-- **Join codes are not encrypted** — an apiKey embedded in a code is readable by anyone who decodes it; use codes carrying secrets only in trusted environments.
-- **Deferred operations** — `ListTasks` and `GetExtendedAgentCard` return `UnsupportedOperationError`; input-required state detection is deferred; agent-card live discovery is not a tool.
+- **Text-only messages** — `a2a_send` carries one text message; file and data parts are deferred.
+- **Single hub per client** — a mesh client joins one hub at a time; multi-hub fan-out is deferred.
+- **In-memory receipts** — the delivery-receipt text is informational; rich delivery metadata is deferred.

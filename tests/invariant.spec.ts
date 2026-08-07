@@ -1,57 +1,51 @@
+/**
+ * a2a invariant companion: the mesh-changed stream must stay well-formed.
+ */
+
 import { describe, expect, it } from 'vitest'
 import { Context } from 'cordis'
-import {
-  A2aPeersService,
-  A2aPeerId,
-  type A2aPeer,
-} from '../src/index.ts'
-import * as A2aInvariant from '../src/invariant.ts'
 import InvariantService from '@deepseek-ai/dsh-invariants'
-
-function makePeer(id: string, overrides: Partial<A2aPeer> = {}): A2aPeer {
-  return {
-    id: A2aPeerId(id),
-    name: `peer-${id}`,
-    cardUrl: `https://agent.example/${id}/.well-known/agent-card.json`,
-    ...overrides,
-  }
-}
+import * as A2aInvariant from '../src/invariant.ts'
 
 async function setup(): Promise<Context> {
   const ctx = new Context()
-  await ctx.plugin(A2aPeersService)
   await ctx.plugin(InvariantService)
   await ctx.plugin(A2aInvariant)
   return ctx
 }
 
 describe('a2a invariants', () => {
-  it('accepts peer lifecycle pairs emitted by the registry', async () => {
+  it('accepts join/leave lifecycle pairs per membership', async () => {
     const ctx = await setup()
-    const dispose = ctx.a2aPeers.registerPeer(makePeer('p1'))
-    dispose()
+    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
+    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: false })
+    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: true })
+    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
+    await ctx.fiber.dispose()
   })
 
-  it('rejects peers with empty identity fields', async () => {
+  it('rejects empty identity fields', async () => {
     const ctx = await setup()
-    expect(() => { ctx.emit('a2a/peer-added', makePeer('p1', { id: A2aPeerId('') })) })
-      .toThrow(/non-empty id, name, and cardUrl/)
-    expect(() => { ctx.emit('a2a/peer-added', makePeer('p1', { name: '' })) })
-      .toThrow(/non-empty id, name, and cardUrl/)
-    expect(() => { ctx.emit('a2a/peer-added', makePeer('p1', { cardUrl: '' })) })
-      .toThrow(/non-empty id, name, and cardUrl/)
+    expect(() => {
+      ctx.emit('a2a/mesh-changed', { project: '', agentId: 'a', joined: true })
+    }).toThrow(/non-empty project and agentId/)
+    expect(() => {
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: '', joined: true })
+    }).toThrow(/non-empty project and agentId/)
+    await ctx.fiber.dispose()
   })
 
-  it('rejects repeated peer adds', async () => {
+  it('rejects repeated join or leave states', async () => {
     const ctx = await setup()
-    ctx.emit('a2a/peer-added', makePeer('p1'))
-    expect(() => { ctx.emit('a2a/peer-added', makePeer('p1')) })
-      .toThrow(/repeated peer id/)
-  })
-
-  it('rejects removals of unknown peers', async () => {
-    const ctx = await setup()
-    expect(() => { ctx.emit('a2a/peer-removed', A2aPeerId('missing')) })
-      .toThrow(/unknown peer id/)
+    expect(() => {
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
+    }).toThrow(/repeated join/)
+    expect(() => {
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: true })
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
+      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
+    }).toThrow(/repeated leave/)
+    await ctx.fiber.dispose()
   })
 })

@@ -42,6 +42,9 @@
       "path": "../../util/brand"
     },
     {
+      "path": "../../storage/storage-domain"
+    },
+    {
       "path": "../../support/invariants"
     }
   ]

@@ -19,12 +19,6 @@ export const A2A_EXTENSIONS_HEADER = 'A2A-Extensions'
 /** The JSON-RPC binding identifier declared in `AgentInterface.protocolBinding`. */
 export const A2A_JSONRPC_BINDING = 'JSONRPC'
 
-/** Client-provider id of the HTTP transport (registered by `dsh-a2a-http`). */
-export const A2A_HTTP_CLIENT_PROVIDER_ID = 'a2a-http'
-
-/** Client-provider id of the in-process transport (registered by `dsh-tool-a2a`). */
-export const A2A_LOCAL_CLIENT_PROVIDER_ID = 'a2a-local'
-
 /**
  * URI identifying the DSH extension namespace. Extension data travels in
  * `metadata[DSH_EXTENSION_URI]` on messages, tasks, and artifacts (spec §4.6.2);
@@ -73,6 +67,3 @@ export const A2A_ERROR_EXTENSION_SUPPORT_REQUIRED = -32008
 
 /** A2A error code: the requested protocol version is not supported (spec §5.4). */
 export const A2A_ERROR_VERSION_NOT_SUPPORTED = -32009
-
-/** The target agent id encoded in a local peer's `cardUrl` (`dsh-local://<agentId>`). */
-export const A2A_LOCAL_CARD_PREFIX = 'dsh-local://'

@@ -1,223 +1,146 @@
+/**
+ * Real composition: the entry plugin over the storage stack, with a hub
+ * host, a mesh client, and the tool/command surfaces — one joined
+ * workspace receiving an injected envelope end to end.
+ */
+
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from 'cordis'
-import { SessionId } from '@deepseek-ai/dsh-session'
-import * as A2aPlugin from '../src/index.ts'
-import { serverPlugin } from '../src/server.ts'
-import CommandService from '@deepseek-ai/dsh-commands'
-import ToolsService from '@deepseek-ai/dsh-tools'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import TasksLocal from '@deepseek-ai/dsh-tasks-local'
-import * as ToolTasks from '@deepseek-ai/dsh-tool-tasks'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import Storage from '@deepseek-ai/dsh-storage'
+import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
+import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import { apply as a2aApply, A2aHubHostService } from '../src/index.ts'
+import { A2aMeshService } from '../src/index.ts'
 
-/** Boot one context with a stub agent and the single entry plugin. */
-async function boot(config: Record<string, unknown>): Promise<{ ctx: Context; port: number }> {
-  const ctx = new Context()
-  const steer = vi.fn()
-  const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
-  ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolsService)
-  await ctx.plugin(TasksLocal)
-  await ctx.plugin(ToolTasks)
-  await ctx.plugin(CommandService)
-  const started = new Promise<number>((resolve) => {
-    ctx.on('a2a/server-started', (port) => { resolve(port) })
-  })
-  await ctx.plugin(A2aPlugin, config)
-  const port = await started
-  return { ctx, port }
+/** Mount the storage stack manually (the workspace-spec pattern). */
+async function mountStorage(ctx: Context): Promise<void> {
+  await ctx.plugin(Storage)
+  const backend = new SqliteStorageBackend({ path: ':memory:', journalMode: 'wal' })
+  ctx.storage.backend.register('sqlite', backend)
+  const facility = new DomainFacility(ctx, { backend: 'sqlite' })
+  ctx.storage.mount('domain', facility)
+  ctx.provide('storageDomain', facility)
 }
 
-describe('a2a single entry composition', () => {
-  it('mounts the inbound server and serves the agent card', async () => {
-    const { ctx, port } = await boot({
-      server: { agentId: 'main', host: '127.0.0.1', port: 0 },
-    })
-    expect(port).toBeGreaterThan(0)
-    const response = await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)
-    expect(response.status).toBe(200)
-    const body = await response.json() as { name: string; supportedInterfaces: Array<{ url: string }> }
-    expect(body.name).toBe('DSH Workspace Agent')
-    expect(body.supportedInterfaces[0]?.url).toContain(`:${port}`)
-    await ctx.fiber.dispose()
-  })
-
-  it('rejects requests without the configured apiKey', async () => {
-    const { ctx, port } = await boot({
-      server: { agentId: 'main', host: '127.0.0.1', port: 0, apiKey: 'secret' },
-    })
-    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'GetTask', params: { id: 'x' } }),
-    })
-    expect(response.status).toBe(401)
-    await ctx.fiber.dispose()
-  })
-
-  it('handles SendMessage over the wire end to end', async () => {
-    const { ctx, port } = await boot({
-      server: { agentId: 'main', host: '127.0.0.1', port: 0 },
-    })
-    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'SendMessage',
-        params: {
-          message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
-          configuration: { returnImmediately: true },
-        },
+async function harness(options: { mesh?: boolean } = {}) {
+  const ctx = new Context()
+  await mountStorage(ctx)
+  await ctx.plugin(a2aApply, {
+    hub: { host: '127.0.0.1', port: 0 },
+    ...(options.mesh === false
+      ? {}
+      : {
+        mesh: { hubUrl: 'http://127.0.0.1:0', project: 'mesh', agentId: 'agent-a' },
+        caps: ['shell'],
       }),
-    })
-    const body = await response.json() as { result: { task: { status: { state: string } } } }
-    expect(body.result.task.status.state).toBe('TASK_STATE_SUBMITTED')
-    await ctx.fiber.dispose()
   })
+  const hub = ctx.get('a2aHub')
+  // The hub binds on an ephemeral port asynchronously; wait for it.
+  if (hub !== undefined) {
+    await vi.waitFor(() => {
+      if (hub.port === undefined) throw new Error('hub not listening yet')
+    }, { timeout: 2000 })
+  }
+  const port = hub?.port
+  return { ctx, hub, port }
+}
 
-  it('registers the a2a_* tools and /a2a command', async () => {
-    const { ctx } = await boot({
-      server: { agentId: 'main', host: '127.0.0.1', port: 0 },
-    })
-    const peers = await ctx.tools.execute({
-      signal: new AbortController().signal,
-      callId: 'c1' as never,
-      name: 'a2a_peers',
-      arguments: {},
-    })
-    expect(peers.isError).toBe(false)
-    const command = ctx.commands.find({ id: SessionId('main') } as never, 'a2a')
-    expect(command).toBeDefined()
-    await ctx.fiber.dispose()
-  })
-})
-
-describe('a2a server config defaults', () => {
-  it('applies explicit card text and budget to the served card', async () => {
-    const ctx = new Context()
-    const steer = vi.fn()
-    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
-    ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolsService)
-    await ctx.plugin(TasksLocal)
-    await ctx.plugin(ToolTasks)
-    await ctx.plugin(CommandService)
-    const started = new Promise<number>((resolve) => {
-      ctx.on('a2a/server-started', (port) => { resolve(port) })
-    })
-    await ctx.plugin(A2aPlugin, {
-      server: {
-        agentId: 'main',
-        host: '127.0.0.1',
-        port: 0,
-        publicUrl: 'https://public.example/a2a',
-        card: { name: 'Custom Agent', description: 'Custom description', version: '9.9.9' },
-      },
-    })
-    const port = await started
-    const response = await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)
-    const body = await response.json() as { name: string; description: string; version: string }
-    expect(body.name).toBe('Custom Agent')
-    expect(body.description).toBe('Custom description')
-    expect(body.version).toBe('9.9.9')
-    await ctx.fiber.dispose()
-  })
-})
-
-describe('a2a entry plugin config forwarding', () => {
-  it('mounts without server config and forwards timeoutMs to the http client', async () => {
-    const ctx = new Context()
-    const steer = vi.fn()
-    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
-    ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolsService)
-    await ctx.plugin(TasksLocal)
-    await ctx.plugin(ToolTasks)
-    await ctx.plugin(CommandService)
-    const fiber = await ctx.plugin(A2aPlugin, { peers: [], timeoutMs: 500 })
-    // No server is mounted; the tool surface still works.
-    const peers = await ctx.tools.execute({
-      signal: new AbortController().signal,
-      callId: 'c1' as never,
-      name: 'a2a_peers',
-      arguments: {},
-    })
-    expect(peers.isError).toBe(false)
-    await fiber.dispose()
-  })
-
-  it('defaults the server host and port and applies budget limits', async () => {
-    const { ctx, port } = await boot({
-      server: { agentId: 'main', budgetMaxRoundsPerTask: 2, budgetMaxTaskDurationMs: 60_000 },
-    })
+describe('a2a composition', () => {
+  it('mounts the hub host and opens the registry/inbox over sqlite', async () => {
+    const { ctx, hub, port } = await harness({ mesh: false })
+    expect(hub).toBeDefined()
     expect(port).toBeGreaterThan(0)
-    const response = await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)
-    expect(response.status).toBe(200)
+    expect(hub!.registryService.listProjects()).toEqual([])
     await ctx.fiber.dispose()
   })
-})
 
-describe('a2a server plugin direct mount', () => {
-  it('applies host, port, and card defaults when mounted directly', async () => {
+  it('mounts the mesh client with the tool and command surfaces', async () => {
     const ctx = new Context()
-    const steer = vi.fn()
-    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
-    ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
-    const started = new Promise<number>((resolve) => {
-      ctx.on('a2a/server-started', (port) => { resolve(port) })
+    await mountStorage(ctx)
+    const tools: unknown[] = []
+    ctx.provide('tools', { register: (definition: unknown) => {
+      tools.push(definition)
+      return () => {}
+    } } as never)
+    const commands: Array<{ options: unknown; handler: (invocation: { agent: { id: string }; rawInput: string }) => Promise<unknown> }> = []
+    ctx.provide('commands', { register: (options: unknown, handler: unknown) => {
+      commands.push({ options, handler: handler as (invocation: { agent: { id: string }; rawInput: string }) => Promise<unknown> })
+      return () => {}
+    } } as never)
+    const agent = { id: 'agent-a', status: 'idle', followup: vi.fn(), inject: vi.fn() }
+    ctx.provide('agents', { get: () => agent } as never)
+    await ctx.plugin(a2aApply, {
+      hub: { host: '127.0.0.1', port: 0 },
+      mesh: { hubUrl: 'http://127.0.0.1:1', project: 'mesh', agentId: 'agent-a' },
     })
-    await ctx.plugin(serverPlugin, { agentId: 'main' })
-    const port = await started
-    expect(port).toBeGreaterThan(0)
-    const response = await fetch(`http://127.0.0.1:${port}/.well-known/agent-card.json`)
-    const body = await response.json() as { name: string; version: string }
-    expect(body.name).toBe('DSH Workspace Agent')
-    expect(body.version).toBe('0.0.1')
+    const mesh = ctx.get('a2aMesh') as A2aMeshService
+    expect(mesh).toBeDefined()
+    await vi.waitFor(() => {
+      expect(tools).toHaveLength(3)
+    }, { timeout: 2000 })
+    expect(tools.map(t => (t as { name: string }).name)).toEqual(['a2a_peers', 'a2a_send', 'a2a_inbox'])
+    expect(commands).toHaveLength(1)
+    // The registered handler routes through the mesh service (the fake hub
+    // URL makes the call fail into a command error rather than throwing).
+    const outcome = await commands[0]!.handler({ agent: { id: 'agent-a' }, rawInput: 'hub status' }) as { kind: string }
+    expect(['success', 'error']).toContain(outcome.kind)
     await ctx.fiber.dispose()
   })
-})
 
-describe('a2a queue-dock classification', () => {
-  it('routes inbound messages through the steering channel with an a2a source', async () => {
+  it('mounts the hub service without a server config', async () => {
     const ctx = new Context()
-    const steer = vi.fn()
-    const agent = { id: SessionId('main'), steer, cancel: vi.fn() } as unknown as Agent
-    ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(ToolsService)
-    await ctx.plugin(TasksLocal)
-    await ctx.plugin(ToolTasks)
-    await ctx.plugin(CommandService)
-    const started = new Promise<number>((resolve) => {
-      ctx.on('a2a/server-started', (port) => { resolve(port) })
+    await mountStorage(ctx)
+    await ctx.plugin(A2aHubHostService)
+    const hub = ctx.get('a2aHub') as A2aHubHostService
+    expect(hub.port).toBeUndefined()
+    expect(hub.registryService.listProjects()).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('mounts the hub server with a default host', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    await ctx.plugin(a2aApply, { hub: { port: 0 } })
+    const hub = ctx.get('a2aHub') as A2aHubHostService
+    await vi.waitFor(() => {
+      if (hub.port === undefined) throw new Error('hub not listening')
+    }, { timeout: 2000 })
+    expect(hub.port).toBeGreaterThan(0)
+    await ctx.fiber.dispose()
+  })
+
+  it('mounts the mesh client without a hub host', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    const agent = { id: 'agent-a', status: 'idle', followup: vi.fn(), inject: vi.fn() }
+    ctx.provide('agents', { get: () => agent } as never)
+    await ctx.plugin(a2aApply, {
+      mesh: { hubUrl: 'http://127.0.0.1:1', project: 'mesh', agentId: 'agent-a' },
     })
-    await ctx.plugin(A2aPlugin, { server: { agentId: 'main', host: '127.0.0.1', port: 0 } })
-    const port = await started
-    const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'SendMessage',
-        params: {
-          message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] },
-          configuration: { returnImmediately: true },
-        },
-      }),
+    expect(ctx.get('a2aHub')).toBeUndefined()
+    expect(ctx.get('a2aMesh')).toBeDefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('drives a full round trip through the composed services', async () => {
+    const { ctx, port } = await harness({ mesh: false })
+    const hub = ctx.get('a2aHub') as A2aHubHostService
+    const sender = new Context()
+    sender.provide('agents', { get: () => ({ id: 'sender', status: 'idle', followup: vi.fn(), inject: vi.fn() }) } as never)
+    const senderMesh = new A2aMeshService(sender, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
     })
-    expect(response.status).toBe(200)
-    // The host classifies non-user next-step rows as `context` placement,
-    // which the queue dock hides; the plugin's part is the a2a source that
-    // makes the classification fire.
-    const message = steer.mock.calls.at(-1)?.[0] as { source?: { kind?: string; taskId?: string } } | undefined
-    expect(message?.source?.kind).toBe('a2a')
-    expect(message?.source?.taskId).not.toBe('')
+    await hub.registryService.createProject('mesh')
+    await senderMesh.join('sender')
+    const envelope = await senderMesh.send('agent-b', 'hello', { from: 'sender' })
+    expect(envelope.messageRef).toBe('agent-b:1')
+    const read = hub.inboxService.read('mesh', 'agent-b')
+    expect(read.envelopes[0]!.text).toBe('hello')
+    await senderMesh.leave()
+    await sender.fiber.dispose()
     await ctx.fiber.dispose()
   })
 })
