@@ -230,11 +230,10 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
     disposers.push(ctx.tools.register(defineTool({
       name: 'a2a_send',
       description: 'Send a message to a remote A2A agent, starting a task or continuing a submitted task. '
-        + 'The task runs asynchronously; collect the outcome with `a2a_wait` using the returned `task_id` and `peer`. '
-        + 'Set `run_in_background: true` to return a background task id you collect with `task_output` and stop with `task_kill`. '
-        + 'After sending, do NOT wait for the peer: its reply settles the task while you continue; '
-        + 'waiting immediately after sending blocks both sides (your turn and the peer\'s reply turn). '
-        + 'When answering an inbound A2A message, reply once and end the turn — never a2a_wait in the same turn.',
+        + 'The reply is delivered passively: a background watcher injects the peer\'s answer into this session as '
+        + 'context (an "a2a" sourced message), so there is NO need to call `a2a_wait` — the reply arrives on its own '
+        + 'and the next turn sees it. Set `run_in_background: true` to return a background task id instead '
+        + '(collect with `task_output`). `a2a_wait` remains only for explicitly checking a task state.',
       parameters: {
         peer: {
           type: 'string',
@@ -319,6 +318,11 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
         if (input.run_in_background === true) {
           return startBackgroundTask(ctx, exec.agent, exec.signal, peer, task.id, input.message, resolved.pollIntervalMs)
         }
+        // Passive reply delivery: watch the task in the background and inject
+        // the peer's answer into this session when it settles, so the model
+        // never needs to actively a2a_wait (and never blocks its own turn on
+        // the peer's reply turn).
+        startReplyWatcher(ctx, exec.agent, peer, task.id, resolved.pollIntervalMs, resolved.waitTimeoutMs)
         const view = taskView(task)
         return {
           kind: 'task' as const,
@@ -454,7 +458,7 @@ function startBackgroundTask(
 ): { kind: 'background'; taskId: string } {
   const controller = new AbortController()
   callerSignal.addEventListener('abort', () => { controller.abort() }, { once: true })
-  const registryTaskId = ctx.tasks.start({
+  const registryTaskId = ctx.root.tasks.start({
     kind: 'a2a',
     label: `a2a: ${peer.name} — ${message.slice(0, 80)}`,
     owner: owner as never,
@@ -479,6 +483,66 @@ function startBackgroundTask(
     },
   })
   return { kind: 'background' as const, taskId: registryTaskId }
+}
+
+/**
+ * Passively deliver one outbound task's reply: poll the remote task in the
+ * background (never occupying the calling turn) and, when it settles with an
+ * answer, append that answer to the owning agent's session as an a2a-sourced
+ * user message — the same injection shape inbound messages use, so the reply
+ * reaches the model context and the transcript without any active wait.
+ * @param ctx - Cordis context carrying the task registry and a2a seams.
+ * @param owner - the owning agent whose session receives the injected reply.
+ * @param peer - the peer the task was sent to.
+ * @param taskId - the outbound task id.
+ * @param pollIntervalMs - background poll cadence.
+ * @param waitTimeoutMs - give up after this much wall time.
+ */
+function startReplyWatcher(
+  ctx: Context,
+  owner: { readonly id: string; readonly session?: { append(type: unknown, data: unknown, opts?: unknown): unknown } } | undefined,
+  peer: A2aPeer,
+  taskId: string,
+  pollIntervalMs: number,
+  waitTimeoutMs: number,
+): void {
+  const controller = new AbortController()
+  // The root task registry: a tool executing under an owning agent runs on a
+  // scoped context whose tasks surface is empty, so register on the root.
+  ctx.root.tasks.start({
+    kind: 'a2a',
+    label: `a2a reply: ${peer.name} — ${taskId.slice(0, 8)}`,
+    owner: owner as never,
+    run: () => {
+      const poll = async (): Promise<void> => {
+        const deadline = Date.now() + waitTimeoutMs
+        for (;;) {
+          const task = await getTask(ctx.a2aClients, peer, taskId, controller.signal)
+          if (isTerminalState(task.status.state)) {
+            const reply = lastReplyText(task)
+            if (reply !== undefined && owner?.session !== undefined) {
+              owner.session.append('user/message', {
+                id: randomUUID(),
+                role: 'user',
+                content: [{ type: 'text', text: reply }],
+                source: { kind: 'a2a', taskId },
+              }, { surfaceOp: 'append' })
+            }
+            return
+          }
+          if (Date.now() >= deadline) return
+          await delay(pollIntervalMs, controller.signal)
+        }
+      }
+      const done = poll().then<TaskOutcome>(() => ({ status: 'completed' }))
+        .catch<TaskOutcome>(() => ({ status: 'failed' }))
+      return {
+        /* v8 ignore next 1 -- defensive: TasksLocal invokes cancel via bind(), which v8 does not map back to this arrow */
+        cancel: () => { controller.abort() },
+        done,
+      }
+    },
+  })
 }
 
 /** Unwrap a SendMessage response or throw a model-facing failure. */

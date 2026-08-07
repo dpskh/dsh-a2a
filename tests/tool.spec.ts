@@ -118,7 +118,13 @@ async function mount(
 ): Promise<{ ctx: Context; fixture: Fixture; toolFiber: Awaited<ReturnType<Context['plugin']>> }> {
   const fixture = await startFixture()
   const ctx = new Context()
-  const agent = { id: SessionId('main'), followup: vi.fn(), cancel: vi.fn() } as unknown as Agent
+  const agent = {
+    id: SessionId('main'),
+    followup: vi.fn(),
+    cancel: vi.fn(),
+    session: { append: vi.fn() },
+    ctx: { effect: () => () => {} },
+  } as unknown as Agent
   ctx.provide('agents', { get: () => agent } as unknown as Context['agents'])
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolsService)
@@ -201,10 +207,12 @@ describe('a2a_send', () => {
     const { ctx, fixture } = await mount()
     fixture.taskContextId = 'ctx-9'
     await run(ctx, 'a2a_send', { peer: 'remote', message: 'hi', task_id: 'remote-1' })
-    const send = fixture.requests[0]?.params as { message: { taskId?: string; contextId?: string } }
+    const sends = fixture.requests.filter(r => r.method === 'SendMessage')
+    const send = sends[0]?.params as { message: { taskId?: string; contextId?: string } }
     expect(send.message.taskId).toBe('remote-1')
     await run(ctx, 'a2a_send', { peer: 'remote', message: 'hi', context_id: 'ctx-9' })
-    const send2 = fixture.requests[1]?.params as { message: { contextId?: string } }
+    const sends2 = fixture.requests.filter(r => r.method === 'SendMessage')
+    const send2 = sends2[1]?.params as { message: { contextId?: string } }
     expect(send2.message.contextId).toBe('ctx-9')
     await ctx.fiber.dispose()
   })
@@ -492,6 +500,91 @@ describe('a2a reply text projection edge cases', () => {
     }
     const { value } = await run(ctx, 'a2a_send', { peer: 'remote', message: 'hi' })
     expect(value).toMatchObject({ kind: 'task', taskId: 'remote-1', history: 'first reply' })
+    await ctx.fiber.dispose()
+  })
+})
+
+describe('a2a passive reply delivery', () => {
+  it('injects the peer reply into the owning session when the task settles', async () => {
+    const { ctx, fixture } = await mount()
+    fixture.history = [{ role: 'ROLE_AGENT', parts: [{ text: 'passive answer' }] }]
+    fixture.flipAfterPolls = 2
+    const owner = (ctx.get('agents') as unknown as { get(id: SessionId): { session: { append: ReturnType<typeof vi.fn> } } }).get(SessionId('main'))
+    const session = owner.session
+    await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('passive-send'),
+      name: 'a2a_send',
+      arguments: { peer: 'remote', message: 'hi' },
+      agent: owner as never,
+    })
+    await vi.waitFor(() => {
+      expect(session.append).toHaveBeenCalled()
+    }, { timeout: 5000, interval: 20 })
+    const append = session.append.mock.calls[0]
+    expect(append?.[0]).toBe('user/message')
+    expect(append?.[1]).toMatchObject({
+      content: [{ type: 'text', text: 'passive answer' }],
+      source: { kind: 'a2a' },
+    })
+    expect(append?.[2]).toEqual({ surfaceOp: 'append' })
+    await ctx.fiber.dispose()
+  })
+
+  it('does not inject when the task settles without an answer', async () => {
+    const { ctx, fixture } = await mount()
+    fixture.history = [{ role: 'ROLE_USER', parts: [{ text: 'no reply text' }] }]
+    fixture.flipAfterPolls = 1
+    const owner = (ctx.get('agents') as unknown as { get(id: SessionId): { session: { append: ReturnType<typeof vi.fn> } } }).get(SessionId('main'))
+    const session = owner.session
+    await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('no-reply-send'),
+      name: 'a2a_send',
+      arguments: { peer: 'remote', message: 'hi' },
+      agent: owner as never,
+    })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(session.append).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
+  it('cancels the watcher while it is still polling', async () => {
+    const { ctx } = await mount()
+    const owner = (ctx.get('agents') as unknown as { get(id: SessionId): { session: { append: ReturnType<typeof vi.fn> } } }).get(SessionId('main'))
+    await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('cancel-watch'),
+      name: 'a2a_send',
+      arguments: { peer: 'remote', message: 'hi' },
+      agent: owner as never,
+    })
+    // The watcher polls a non-terminal task; killing the registry task
+    // cancels it and settlement completes without hanging.
+    const ownerRef = owner as unknown as { id: string }
+    const tasks = (ctx.root.tasks as { list(caller?: { id: string }): Array<{ id: string; kind: string }> }).list(ownerRef)
+    const watcher = tasks.find(task => task.kind === 'a2a')
+    expect(watcher).toBeDefined()
+    const killed = (ctx.root.tasks as { kill(id: string, caller?: { id: string }): string }).kill(watcher!.id, ownerRef)
+    expect(killed).toBe('requested')
+    await ctx.fiber.dispose()
+  })
+
+  it('gives up without injecting when the task never settles', async () => {
+    const { ctx, fixture } = await mount()
+    fixture.state = 'TASK_STATE_WORKING'
+    const owner = (ctx.get('agents') as unknown as { get(id: SessionId): { session: { append: ReturnType<typeof vi.fn> } } }).get(SessionId('main'))
+    const session = owner.session
+    await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: CallId('never-settles'),
+      name: 'a2a_send',
+      arguments: { peer: 'remote', message: 'hi' },
+      agent: owner as never,
+    })
+    // waitTimeoutMs is 500 in the mount helper; the watcher gives up after it.
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    expect(session.append).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
 })
