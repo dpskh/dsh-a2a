@@ -231,7 +231,10 @@ export function mountTools(ctx: Context, config: ToolConfig): void {
       name: 'a2a_send',
       description: 'Send a message to a remote A2A agent, starting a task or continuing a submitted task. '
         + 'The task runs asynchronously; collect the outcome with `a2a_wait` using the returned `task_id` and `peer`. '
-        + 'Set `run_in_background: true` to return a background task id you collect with `task_output` and stop with `task_kill`.',
+        + 'Set `run_in_background: true` to return a background task id you collect with `task_output` and stop with `task_kill`. '
+        + 'After sending, do NOT wait for the peer: its reply settles the task while you continue; '
+        + 'waiting immediately after sending blocks both sides (your turn and the peer\'s reply turn). '
+        + 'When answering an inbound A2A message, reply once and end the turn — never a2a_wait in the same turn.',
       parameters: {
         peer: {
           type: 'string',
