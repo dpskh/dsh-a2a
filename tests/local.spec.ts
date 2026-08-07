@@ -245,7 +245,7 @@ describe('a2a local transport', () => {
     const taskId = message !== undefined && message.source.kind === 'a2a' ? message.source.taskId : undefined
     expect(taskId).toBeDefined()
     emitSession(ctx, 'backend', turnStart(1))
-    emitSession(ctx, 'backend', admission(taskId))
+    emitSession(ctx, 'backend', admission(taskId as string))
     emitSession(ctx, 'backend', turnEvent(1, { kind: 'completed' }))
     emitSession(ctx, 'backend', assistantMessage(1, 'done locally'))
 
@@ -308,7 +308,7 @@ describe('a2a local transport stream', () => {
     const taskId = source !== undefined && source.source.kind === 'a2a' ? source.source.taskId : undefined
     expect(taskId).toBeDefined()
     emitSession(ctx, 'backend', turnStart(1))
-    emitSession(ctx, 'backend', admission(taskId))
+    emitSession(ctx, 'backend', admission(taskId as string))
     emitSession(ctx, 'backend', turnEvent(1, { kind: 'completed' }))
     await consume
     expect(messages.length).toBeGreaterThanOrEqual(1)
