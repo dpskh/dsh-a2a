@@ -28,7 +28,7 @@
 
 ## Seam
 
-- `ctx.a2aPeers` —— 远程 agent peer 注册表：`registerPeer(peer)`（重复 id 以 `A2A_DUPLICATE_PEER` 拒绝）、`list()` / `get(id)`。生命周期事件：每次注册提交后触发 `a2a/peer-added`，销毁时触发 `a2a/peer-removed`。`a2a-invariant` companion 断言事件流与注册表契约保持一致。
+- `ctx.a2aPeers` —— 远程 agent peer 注册表：`registerPeer(peer)`（重复 id 以 `A2A_DUPLICATE_PEER` 拒绝）、`list()` / `get(id)`，以及用于手动断开的 `unregisterPeer(id)`。生命周期事件：每次注册提交后触发 `a2a/peer-added`，销毁时触发 `a2a/peer-removed`。`a2a-invariant` companion 断言事件流与注册表契约保持一致。
 - `ctx.a2aClients` —— 客户端传输注册表：`registerClientProvider(provider)`，`request`/`stream` 按 peer 解析 provider。peer 的 `transport` 字段钉定 provider（`a2a-http` 或 `a2a-local`）；省略的 peer 保持传统自动选择。
 
 ## Wire 词汇与编解码器
@@ -44,6 +44,10 @@
 ## 工具与命令
 
 四个模型面工具 —— `a2a_peers`、`a2a_send`、`a2a_wait`、`a2a_cancel` —— 向已配置 peer 委托线程化对话。`/a2a` 命令面暴露本 workspace（`/a2a start` 打印 join code：端点描述经 deflate 压缩、CRC32 校验、base58 编码）并加入他人（`/a2a join <code>`），通过比较 code 的 host/port 与本机服务器选择传输：相同意味着本进程内 peer（经 `ctx.agents` 路由的 `a2a-local`），否则走 HTTP。本地 join 是**双向的**：发起 agent 也会把自己注册为本地 peer，对方在 `a2a_peers` 里能看到它，无需再次 join 即可反向发起对话。HTTP join 需要对端也加入本 workspace（双方各自暴露并互相 join）。命令面需要 `commands` 服务；工具不需要它也能工作。
+
+## Web 连接图
+
+Web GUI 的 A2A 标签页（`@dpskh/ui-a2a`，一个 `conversation.view` 条目）把本会话置于中央、右侧列出每个已注册 peer，并以连线连接，每个 peer 提供手动断开按钮。它是 host 网关 `a2a` 域的纯消费者——`a2a.listPeers` 通过 `peerView` 投影注册表（传输方式、本地 agent id 或端点 host:port），`a2a.disconnect` 调用 `unregisterPeer`。wire 行形状位于本包 cordis-free 的 `./view` 出口（`A2aPeerView`），客户端代码可导入它而无需加载 host 插件。
 
 ## Model Experience
 

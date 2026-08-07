@@ -10,7 +10,8 @@
 
 import type { Context } from 'cordis'
 import { A2aError } from './error.ts'
-import { A2A_LOCAL_CLIENT_PROVIDER_ID } from './constants.ts'
+import { A2A_LOCAL_CLIENT_PROVIDER_ID, A2A_LOCAL_CARD_PREFIX } from './constants.ts'
+export { A2A_LOCAL_CARD_PREFIX } from './constants.ts'
 import { serializeJsonRpcError, serializeJsonRpcSuccess } from './codec.ts'
 import type {
   A2aClientProvider,
@@ -23,9 +24,6 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 
 /** Stable provider id registered on `ctx.a2aClients`. */
 export const A2A_LOCAL_PROVIDER_ID = A2A_LOCAL_CLIENT_PROVIDER_ID
-
-/** The target agent id encoded in a local peer's `cardUrl` (`dsh-local://<agentId>`). */
-export const A2A_LOCAL_CARD_PREFIX = 'dsh-local://'
 
 /** Options for the in-process transport provider. */
 export interface A2aLocalClientOptions {

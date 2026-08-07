@@ -28,7 +28,7 @@ The entry plugin composes child plugins via `ctx.plugin`: the two seam services,
 
 ## Seams
 
-- `ctx.a2aPeers` — the remote-agent peer registry: `registerPeer(peer)` (duplicate ids rejected with `A2A_DUPLICATE_PEER`), `list()` / `get(id)`. Lifecycle events: `a2a/peer-added` after each registration commits, `a2a/peer-removed` on disposal. The `a2a-invariant` companion asserts the event stream stays consistent with the registry contract.
+- `ctx.a2aPeers` — the remote-agent peer registry: `registerPeer(peer)` (duplicate ids rejected with `A2A_DUPLICATE_PEER`), `list()` / `get(id)`, and `unregisterPeer(id)` for manual disconnects. Lifecycle events: `a2a/peer-added` after each registration commits, `a2a/peer-removed` on disposal. The `a2a-invariant` companion asserts the event stream stays consistent with the registry contract.
 - `ctx.a2aClients` — the client-transport registry: `registerClientProvider(provider)`, with `request`/`stream` resolving the provider per peer. A peer's `transport` field pins the provider (`a2a-http` or `a2a-local`); omitted peers keep the legacy auto-selection.
 
 ## Wire vocabulary and codec
@@ -44,6 +44,10 @@ When `server` is configured, the main agent (by `agentId`) is exposed over the A
 ## Tools and commands
 
 The four model-facing tools — `a2a_peers`, `a2a_send`, `a2a_wait`, `a2a_cancel` — delegate threaded conversations to configured peers. The `/a2a` command surface exposes this workspace (`/a2a start` prints a join code: the endpoint descriptor deflate-compressed, CRC32-checksummed, and base58-encoded) and joins others (`/a2a join <code>`), choosing the transport by comparing the code's host/port with the local server's: identical means an in-process peer routed through `ctx.agents` (`a2a-local`), anything else goes over HTTP. Local joins are **bidirectional**: the invoking agent is registered as a local peer of its own, so the joined agent sees it in `a2a_peers` and can start a conversation back without a second join. HTTP joins need the peer side to join this workspace too (each side exposes itself and joins the other). The command surface requires the `commands` service; the tools work without it.
+
+## Web connection graph
+
+The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) renders this session at the center and every registered peer on the right with connecting lines, plus a manual disconnect per peer. It is a pure consumer of the host gateway's `a2a` domain — `a2a.listPeers` projects the registry through `peerView` (transport, local agent id, or endpoint host:port), `a2a.disconnect` calls `unregisterPeer`. The wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
 
 ## Model Experience
 

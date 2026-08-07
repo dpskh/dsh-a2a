@@ -92,6 +92,8 @@ export type {
   A2aHttpServerOptions,
 } from './http-server.ts'
 export { A2aLocalClientProvider, A2A_LOCAL_CARD_PREFIX } from './local.ts'
+export { peerView } from './view.ts'
+export type { A2aPeerView } from './view.ts'
 export { encodeJoinCode, decodeJoinCode } from './join-code.ts'
 export type { A2aJoinCodePayload } from './join-code.ts'
 export { mountTools, toolPlugin } from './tool.ts'
@@ -126,6 +128,7 @@ declare module 'cordis' {
  */
 export class A2aPeersService extends Service {
   private readonly peers = new Map<string, A2aPeer>()
+  private readonly peerDisposers = new Map<string, () => void>()
 
   constructor(ctx: Context) {
     super(ctx, 'a2aPeers')
@@ -144,17 +147,34 @@ export class A2aPeersService extends Service {
     }
     const peers = this.peers
     const ctx = this.ctx
+    const disposers = this.peerDisposers
     const dispose = ctx.effect(function* () {
       peers.set(peer.id, peer)
       ctx.emit('a2a/peer-added', peer)
       yield () => {
         peers.delete(peer.id)
+        disposers.delete(peer.id)
         ctx.emit('a2a/peer-removed', peer.id)
       }
     }, 'a2aPeers.registerPeer()')
     // ctx.effect's disposer returns Promise<void>; our disposer API is
     // synchronous fire-and-forget — discard the (always-resolved) promise.
-    return () => void dispose()
+    const remove = () => void dispose()
+    disposers.set(peer.id, remove)
+    return remove
+  }
+
+  /**
+   * Disconnect one registered peer by id (the connection-graph surface calls
+   * this from the A2A view's disconnect action).
+   * @param id - the branded peer id.
+   * @returns true when the peer existed and was disconnected.
+   */
+  unregisterPeer(id: A2aPeerId): boolean {
+    const dispose = this.peerDisposers.get(id)
+    if (dispose === undefined) return false
+    dispose()
+    return true
   }
 
   /**

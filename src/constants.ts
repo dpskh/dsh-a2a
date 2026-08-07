@@ -73,3 +73,6 @@ export const A2A_ERROR_EXTENSION_SUPPORT_REQUIRED = -32008
 
 /** A2A error code: the requested protocol version is not supported (spec §5.4). */
 export const A2A_ERROR_VERSION_NOT_SUPPORTED = -32009
+
+/** The target agent id encoded in a local peer's `cardUrl` (`dsh-local://<agentId>`). */
+export const A2A_LOCAL_CARD_PREFIX = 'dsh-local://'
