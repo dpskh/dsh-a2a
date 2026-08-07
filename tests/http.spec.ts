@@ -942,6 +942,9 @@ describe('A2aHttpServer authenticated request and disconnect paths', () => {
       headers: { 'content-type': 'application/json' },
     })
     req.end(JSON.stringify(serializeJsonRpcRequest(7, 'SendStreamingMessage', { message: {} })))
+    // The server erroring after the socket drop surfaces as a client-side
+    // 'error'; swallow it so the disconnect race stays unhandled-error free.
+    req.on('error', () => {})
     // Read the first frame, then drop the socket before the stream throws.
     await new Promise(resolve => setTimeout(resolve, 50))
     req.destroy()
@@ -967,6 +970,9 @@ describe('A2aHttpServer authenticated request and disconnect paths', () => {
       headers: { 'content-type': 'application/json' },
     })
     req.end(JSON.stringify(serializeJsonRpcRequest(7, 'GetTask', { id: 't1' })))
+    // The server's late error response after the socket drop surfaces as a
+    // client-side 'error'; swallow it so the disconnect race stays clean.
+    req.on('error', () => {})
     await new Promise(resolve => setTimeout(resolve, 20))
     req.destroy()
     await new Promise(resolve => setTimeout(resolve, 250))
