@@ -20,6 +20,7 @@ function parseArgs(raw: string): { positional: string[]; flags: Record<string, s
   const flags: Record<string, string | true> = {}
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]
+    /* v8 ignore next 1 -- defensive: split never yields undefined elements */
     if (token === undefined) break
     if (!token.startsWith('--')) {
       positional.push(token)
@@ -190,14 +191,20 @@ export const inject = ['a2aMesh', 'commands']
  * @param ctx - Cordis context carrying the command registry and mesh service.
  */
 export function apply(ctx: Context): void {
-  const commands = ctx.get('commands') as { register(options: unknown, handler: unknown): () => void }
+  const commands = ctx.get('commands') as { register(definition: {
+    name: string
+    description: string
+    input?: { hint: string }
+    handler: (invocation: { agent: { id: string }; rawInput: string }) => unknown
+  }): () => void }
   const mesh = ctx.get('a2aMesh') as A2aMeshService
   const dispose = commands.register({
     name: 'a2a',
     description: 'A2A mesh: hub, projects, membership, and messaging',
     input: { hint: '<subcommand>' },
-  }, (invocation: { agent: { id: string }; rawInput: string }) => {
-    return handleA2a(mesh, invocation.agent.id, invocation.rawInput)
+    handler: (invocation: { agent: { id: string }; rawInput: string }) => {
+      return handleA2a(mesh, invocation.agent.id, invocation.rawInput)
+    },
   })
   ctx.effect(() => () => { dispose() }, 'a2a-commands.disposer')
 }

@@ -32,8 +32,9 @@ declare module 'cordis' {
 
 /** Mesh client configuration. */
 export interface MeshConfig {
-  /** Hub base URL, e.g. `http://127.0.0.1:4173`. */
-  readonly hubUrl: string
+  /** Hub base URL, e.g. `http://127.0.0.1:4173`; omit to follow the
+   * in-process hub host's bound address. */
+  readonly hubUrl?: string
   /** Project to join. */
   readonly project: string
   /** Membership agent id (defaults to the owning session's agent id). */
@@ -71,8 +72,8 @@ export interface A2aMeshStatus {
 export class A2aMeshService extends Service {
   static inject = ['agents']
 
-  private readonly client: A2aHubClient
   private readonly config: MeshConfig
+  private client: A2aHubClient | undefined
   private leaseToken: string | undefined
   private joinedAgentId: string | undefined
   private cursor = 0
@@ -88,7 +89,28 @@ export class A2aMeshService extends Service {
   constructor(ctx: Context, config: MeshConfig) {
     super(ctx, 'a2aMesh')
     this.config = config
-    this.client = new A2aHubClient({ baseUrl: config.hubUrl })
+  }
+
+  /**
+   * The hub client, created on first use: `hubUrl` may be omitted to follow
+   * an in-process hub host, whose port is only known after its async bind —
+   * hence the lazy resolution instead of a constructor-time client.
+   */
+  private hubClient(): A2aHubClient {
+    if (this.client === undefined) {
+      const configured = this.config.hubUrl
+      if (configured === undefined) {
+        const hub = this.ctx.get('a2aHub')
+        const url = hub?.url
+        if (url === undefined) {
+          throw new A2aError('mesh has no hubUrl and no in-process hub is listening', 'A2A_CLIENT_JOIN')
+        }
+        this.client = new A2aHubClient({ baseUrl: url })
+      } else {
+        this.client = new A2aHubClient({ baseUrl: configured })
+      }
+    }
+    return this.client
   }
 
   /**
@@ -113,7 +135,7 @@ export class A2aMeshService extends Service {
     if (this.leaseToken !== undefined) {
       await this.heartbeatOnce()
     } else {
-      const lease = await this.client.register({
+      const lease = await this.hubClient().register({
         project: this.config.project,
         agentId: resolved,
         cwd: process.cwd(),
@@ -139,7 +161,7 @@ export class A2aMeshService extends Service {
     this.leaseToken = undefined
     if (token !== undefined) {
       try {
-        await this.client.unregister(this.config.project, this.resolveAgentId(undefined), token)
+        await this.hubClient().unregister(this.config.project, this.resolveAgentId(undefined), token)
       } catch {
         // The hub may be gone; the lease expires on its own then.
       }
@@ -158,7 +180,7 @@ export class A2aMeshService extends Service {
    */
   async send(to: string, text: string, options: { from?: string; replyTo?: string } = {}): Promise<A2aEnvelope> {
     this.requireJoined()
-    return this.client.send({
+    return this.hubClient().send({
       msgId: randomUUID(),
       project: this.config.project,
       from: options.from ?? this.resolveAgentId(undefined),
@@ -175,7 +197,7 @@ export class A2aMeshService extends Service {
    */
   async inbox(): Promise<readonly A2aEnvelope[]> {
     this.requireJoined()
-    return this.client.readInbox(this.config.project, this.resolveAgentId(undefined), this.cursor).then(batch => batch.envelopes)
+    return this.hubClient().readInbox(this.config.project, this.resolveAgentId(undefined), this.cursor).then(batch => batch.envelopes)
   }
 
   /**
@@ -185,7 +207,7 @@ export class A2aMeshService extends Service {
    * @returns the created project.
    */
   async createProject(name: string, meta: { displayName?: string; description?: string } = {}): Promise<A2aProject> {
-    return this.client.createProject(name, meta)
+    return this.hubClient().createProject(name, meta)
   }
 
   /**
@@ -194,25 +216,25 @@ export class A2aMeshService extends Service {
    * @returns true when the project existed.
    */
   async deleteProject(name: string): Promise<boolean> {
-    return this.client.deleteProject(name)
+    return this.hubClient().deleteProject(name)
   }
 
   /** List hub projects. */
   async listProjects(): Promise<A2aProject[]> {
-    return this.client.listProjects()
+    return this.hubClient().listProjects()
   }
 
   /** Current status: membership, members, and projects. */
   async status(): Promise<A2aMeshStatus> {
     const joined = this.joined
     if (!joined) {
-      return { joined: false, members: [], projects: await this.client.listProjects() }
+      return { joined: false, members: [], projects: await this.hubClient().listProjects() }
     }
     const project = this.config.project
     const agentId = this.resolveAgentId(undefined)
     const [members, projects] = await Promise.all([
-      this.client.listMembers(project),
-      this.client.listProjects(),
+      this.hubClient().listMembers(project),
+      this.hubClient().listProjects(),
     ])
     return { joined: true, project, agentId, members, projects }
   }
@@ -237,7 +259,7 @@ export class A2aMeshService extends Service {
     const token = this.leaseToken
     /* v8 ignore next 1 -- defensive: the timer only runs while joined */
     if (token === undefined) return
-    await this.client.heartbeat(this.config.project, this.resolveAgentId(undefined), token)
+    await this.hubClient().heartbeat(this.config.project, this.resolveAgentId(undefined), token)
   }
 
   /** Start the heartbeat and poll timers (idempotent). */
@@ -281,7 +303,7 @@ export class A2aMeshService extends Service {
     try {
       const agent = this.owningAgent()
       if (agent === undefined) return
-      const batch = await this.client.readInbox(this.config.project, this.resolveAgentId(undefined), this.cursor)
+      const batch = await this.hubClient().readInbox(this.config.project, this.resolveAgentId(undefined), this.cursor)
       const delivered: string[] = []
       for (const envelope of batch.envelopes) {
         if (envelope.kind === 'delivery_receipt') continue
@@ -295,7 +317,7 @@ export class A2aMeshService extends Service {
         delivered.push(envelope.msgId)
       }
       if (delivered.length > 0) {
-        const acked = await this.client.ack(this.config.project, this.resolveAgentId(undefined), delivered)
+        const acked = await this.hubClient().ack(this.config.project, this.resolveAgentId(undefined), delivered)
         const cursor = acked.acknowledgments
           .map(ack => ack.serverSequence)
           .reduce((max, seq) => Math.max(max, seq), this.cursor)

@@ -12,10 +12,10 @@ One package, one entry plugin. Mounting `@dpskh/a2a` 0.2 provides the **hub-base
   config:
     hub:                      # optional: run the mesh hub server
       host: 127.0.0.1
-      port: 43123
+      port: 43123             # base bind port
+      maxPort: 43223          # optional: walk up on EADDRINUSE
     mesh:                     # optional: mesh client
-      hubUrl: http://127.0.0.1:43123
-      project: main
+      project: main           # hubUrl omitted: follow the in-process hub
       agentId: main           # defaults to the joining session's agent id
       pollIntervalMs: 1000    # inbox poll cadence
       heartbeatMs: 5000       # lease refresh cadence
@@ -27,7 +27,7 @@ The hub needs a routed storage backend: mount `@deepseek-ai/dsh-storage`, a back
 
 - **Hub** (`ctx.a2aHub`): authoritative project registry, lease-guarded membership (`register`/`heartbeat`/`unregister` — heartbeat and unregister must present the lease token issued at registration, so a stale process cannot refresh a replacement lease), and the durable inbox. Liveness is derived at read time: `online`/`stale`/`offline`.
 - **Inbox**: at-least-once delivery per `(project, recipient)` stream. `msgId` is an idempotency key (retrying the same body returns the original envelope, including after acknowledgment; reusing it for different content fails with `A2A_MESSAGE_ID_CONFLICT`). Reading never advances the cursor; only `inbox.ack` does — one chain slot validates order, records the acknowledgment ledger, advances the cursor, and inserts a `delivery_receipt` into the sender's inbox (receipts are never receipted). Crashes redeliver; consumers deduplicate by `msgId`.
-- **Mesh client** (`ctx.a2aMesh`): join/leave, send, one-off inbox inspection, and the poll pipeline — reads pending envelopes, injects them into the owning session (idle agents get a follow-up turn, busy agents plain context injection), and acknowledges the delivered batch. `a2a/mesh-changed` events announce membership transitions.
+- **Mesh client** (`ctx.a2aMesh`): join/leave, send, one-off inbox inspection, and the poll pipeline — reads pending envelopes, injects them into the owning session (idle agents get a follow-up turn, busy agents plain context injection), and acknowledges the delivered batch. `a2a/mesh-changed` events announce membership transitions. `hubUrl` is optional: when omitted, the client follows the in-process hub host's actual bound address (port-range walk included) — set it explicitly only for a remote hub.
 
 ## Tools and commands
 

@@ -32,6 +32,8 @@ export interface A2aHubServerOptions {
   readonly host?: string
   /** Bind port; `0` asks the OS for an ephemeral port. */
   readonly port: number
+  /** Inclusive upper port bound; `EADDRINUSE` walks up to it before failing. */
+  readonly maxPort?: number
   /** The project/member registry. */
   readonly registry: A2aHubRegistry
   /** The inbox. */
@@ -117,16 +119,21 @@ function draftOf(params: Params): A2aMessageDraft {
 export class A2aHubServer {
   private readonly host: string
   private readonly bindPort: number
+  private readonly maxPort: number
   private readonly routes: RouteTable
   private server: Server | undefined
 
   /**
-   * @param options - bind address plus the registry and inbox backing the
-   * routes.
+   * @param options - bind address (with an optional port range to walk up on
+   * `EADDRINUSE`) plus the registry and inbox backing the routes.
    */
   constructor(options: A2aHubServerOptions) {
     this.host = options.host ?? '127.0.0.1'
     this.bindPort = options.port
+    this.maxPort = options.maxPort ?? options.port
+    if (this.maxPort < this.bindPort) {
+      throw new A2aError(`invalid hub port range: maxPort ${this.maxPort} is below port ${this.bindPort}`, 'A2A_BAD_REQUEST')
+    }
     const registry = options.registry
     const inbox = options.inbox
     this.routes = {
@@ -198,16 +205,30 @@ export class A2aHubServer {
   }
 
   /**
-   * Start listening.
-   * @returns the bound port (useful when `port: 0`).
+   * Start listening, walking from `port` up to `maxPort` (inclusive) while
+   * the port is taken (`EADDRINUSE`). Every other bind error fails
+   * immediately.
+   * @returns the bound port (useful when `port: 0` or the range walked).
    */
   listen(): Promise<number> {
+    return this.tryListen(this.bindPort)
+  }
+
+  /** Try one port; on `EADDRINUSE` below `maxPort`, walk to the next. */
+  private tryListen(port: number): Promise<number> {
     return new Promise((resolve, reject) => {
       const server = createServer((request, response) => {
         void this.dispatch(request, response)
       })
-      server.on('error', reject)
-      server.listen(this.bindPort, this.host, () => {
+      server.on('error', (error) => {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'EADDRINUSE' && port < this.maxPort) {
+          void this.tryListen(port + 1).then(resolve, reject)
+          return
+        }
+        reject(error)
+      })
+      server.listen(port, this.host, () => {
         const address = server.address() as AddressInfo
         this.server = server
         resolve(address.port)

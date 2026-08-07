@@ -18,6 +18,8 @@ export interface A2aHubHostConfig {
   readonly host?: string
   /** Bind port; `0` asks the OS for an ephemeral port. */
   readonly port: number
+  /** Inclusive upper port bound; `EADDRINUSE` walks up to it before failing. */
+  readonly maxPort?: number
 }
 
 /**
@@ -30,6 +32,7 @@ export class A2aHubHostService extends Service {
   static inject = ['storageDomain']
 
   private readonly serverConfig: A2aHubHostConfig | undefined
+  private readonly bindHost: string
   private registry: A2aHubRegistry | undefined
   private inbox: A2aHubInbox | undefined
   private server: A2aHubServer | undefined
@@ -43,6 +46,7 @@ export class A2aHubHostService extends Service {
   constructor(ctx: Context, config?: A2aHubHostConfig) {
     super(ctx, 'a2aHub')
     this.serverConfig = config
+    this.bindHost = config?.host ?? '127.0.0.1'
     this.ctx.effect(async () => {
       const domain = await this.openDomain()
       this.registry = new A2aHubRegistry(domain)
@@ -50,8 +54,9 @@ export class A2aHubHostService extends Service {
       const serverConfig = this.serverConfig
       if (serverConfig !== undefined) {
         const server = new A2aHubServer({
-          ...(serverConfig.host === undefined ? {} : { host: serverConfig.host }),
+          host: this.bindHost,
           port: serverConfig.port,
+          ...(serverConfig.maxPort === undefined ? {} : { maxPort: serverConfig.maxPort }),
           registry: this.registry,
           inbox: this.inbox,
         })
@@ -91,6 +96,16 @@ export class A2aHubHostService extends Service {
    */
   get port(): number | undefined {
     return this.server === undefined ? undefined : this.actualPort
+  }
+
+  /**
+   * The hub's base URL once listening — the address in-process mesh clients
+   * follow when they do not configure their own `hubUrl`.
+   * @returns `http://<bindHost>:<port>`, or `undefined` before start or
+   * without a server.
+   */
+  get url(): string | undefined {
+    return this.server === undefined ? undefined : `http://${this.bindHost}:${this.actualPort}`
   }
 
   /** Open the a2a storage domain. */

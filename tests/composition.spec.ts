@@ -62,9 +62,10 @@ describe('a2a composition', () => {
       tools.push(definition)
       return () => {}
     } } as never)
-    const commands: Array<{ options: unknown; handler: (invocation: { agent: { id: string }; rawInput: string }) => Promise<unknown> }> = []
-    ctx.provide('commands', { register: (options: unknown, handler: unknown) => {
-      commands.push({ options, handler: handler as (invocation: { agent: { id: string }; rawInput: string }) => Promise<unknown> })
+    type CommandDef = { name: string; handler: (invocation: { agent: { id: string }; rawInput: string }) => Promise<unknown> }
+    const commands: Array<{ definition: CommandDef }> = []
+    ctx.provide('commands', { register: (definition: CommandDef) => {
+      commands.push({ definition })
       return () => {}
     } } as never)
     const agent = { id: 'agent-a', status: 'idle', followup: vi.fn(), inject: vi.fn() }
@@ -80,9 +81,10 @@ describe('a2a composition', () => {
     }, { timeout: 2000 })
     expect(tools.map(t => (t as { name: string }).name)).toEqual(['a2a_peers', 'a2a_send', 'a2a_inbox'])
     expect(commands).toHaveLength(1)
+    expect(commands[0]!.definition.name).toBe('a2a')
     // The registered handler routes through the mesh service (the fake hub
     // URL makes the call fail into a command error rather than throwing).
-    const outcome = await commands[0]!.handler({ agent: { id: 'agent-a' }, rawInput: 'hub status' }) as { kind: string }
+    const outcome = await commands[0]!.definition.handler({ agent: { id: 'agent-a' }, rawInput: 'hub status' }) as { kind: string }
     expect(['success', 'error']).toContain(outcome.kind)
     await ctx.fiber.dispose()
   })
@@ -93,6 +95,7 @@ describe('a2a composition', () => {
     await ctx.plugin(A2aHubHostService)
     const hub = ctx.get('a2aHub') as A2aHubHostService
     expect(hub.port).toBeUndefined()
+    expect(hub.url).toBeUndefined()
     expect(hub.registryService.listProjects()).toEqual([])
     await ctx.fiber.dispose()
   })
@@ -106,6 +109,20 @@ describe('a2a composition', () => {
       if (hub.port === undefined) throw new Error('hub not listening')
     }, { timeout: 2000 })
     expect(hub.port).toBeGreaterThan(0)
+    expect(hub.url).toBe(`http://127.0.0.1:${hub.port}`)
+    await ctx.fiber.dispose()
+  })
+
+  it('mounts the hub with a maxPort range', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    await ctx.plugin(a2aApply, { hub: { host: '127.0.0.1', port: 0, maxPort: 65535 } })
+    const hub = ctx.get('a2aHub') as A2aHubHostService
+    await vi.waitFor(() => {
+      if (hub.port === undefined) throw new Error('hub not listening')
+    }, { timeout: 2000 })
+    expect(hub.port).toBeGreaterThan(0)
+    expect(hub.url).toBe(`http://127.0.0.1:${hub.port}`)
     await ctx.fiber.dispose()
   })
 
@@ -119,6 +136,41 @@ describe('a2a composition', () => {
     })
     expect(ctx.get('a2aHub')).toBeUndefined()
     expect(ctx.get('a2aMesh')).toBeDefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('follows the in-process hub when the mesh omits hubUrl', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    const agent = { id: 'agent-a', status: 'idle', followup: vi.fn(), inject: vi.fn() }
+    ctx.provide('agents', { get: () => agent } as never)
+    await ctx.plugin(a2aApply, {
+      hub: { host: '127.0.0.1', port: 0 },
+      mesh: { project: 'mesh', agentId: 'agent-a', pollIntervalMs: 30, heartbeatMs: 60000 },
+    })
+    const hub = ctx.get('a2aHub') as A2aHubHostService
+    await vi.waitFor(() => {
+      if (hub.port === undefined) throw new Error('hub not listening yet')
+    }, { timeout: 2000 })
+    await hub.registryService.createProject('mesh')
+    const mesh = ctx.get('a2aMesh') as A2aMeshService
+    const status = await mesh.join('agent-a')
+    expect(status.joined).toBe(true)
+    expect(status.project).toBe('mesh')
+    await mesh.leave()
+    await ctx.fiber.dispose()
+  })
+
+  it('fails loud when the mesh omits hubUrl and no hub is mounted', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    const agent = { id: 'agent-a', status: 'idle', followup: vi.fn(), inject: vi.fn() }
+    ctx.provide('agents', { get: () => agent } as never)
+    await ctx.plugin(a2aApply, {
+      mesh: { project: 'mesh', agentId: 'agent-a' },
+    })
+    const mesh = ctx.get('a2aMesh') as A2aMeshService
+    await expect(mesh.join('agent-a')).rejects.toThrow(/no hubUrl/)
     await ctx.fiber.dispose()
   })
 

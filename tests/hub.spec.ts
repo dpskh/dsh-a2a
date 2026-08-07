@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import { createServer } from 'node:http'
 import { Context } from 'cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
@@ -409,6 +410,35 @@ describe('hub server ⇄ client', () => {
       await server.close()
       await ctx.fiber.dispose()
     }
+  })
+
+  it('walks up the port range on EADDRINUSE and fails when exhausted', async () => {
+    const { registry, inbox, ctx } = await harness()
+    // Occupy one port, then let the hub walk past it to a free neighbor.
+    const blocker = createServer()
+    await new Promise<void>(resolve => blocker.listen(0, '127.0.0.1', resolve))
+    const blockedPort = (blocker.address() as { port: number }).port
+    try {
+      const server = new A2aHubServer({ port: blockedPort, maxPort: blockedPort + 2, registry, inbox })
+      const port = await server.listen()
+      expect(port).toBeGreaterThan(blockedPort)
+      const health = await fetch(`http://127.0.0.1:${port}/healthz`).then(r => r.json() as Promise<{ ok: boolean }>)
+      expect(health.ok).toBe(true)
+      await server.close()
+
+      // A range that is fully occupied fails loud instead of hanging.
+      const second = new A2aHubServer({ port: blockedPort, maxPort: blockedPort, registry, inbox })
+      await expect(second.listen()).rejects.toThrow(/EADDRINUSE/)
+    } finally {
+      await new Promise<void>(resolve => blocker.close(() => { resolve() }))
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects a maxPort below the bind port', async () => {
+    const { registry, inbox, ctx } = await harness()
+    expect(() => new A2aHubServer({ port: 5000, maxPort: 4999, registry, inbox })).toThrow(/maxPort/)
+    await ctx.fiber.dispose()
   })
 })
 

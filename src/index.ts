@@ -68,9 +68,10 @@ export const Config: z<Config> = z.object({
   hub: z.object({
     host: z.string().default('127.0.0.1'),
     port: z.number().required(),
+    maxPort: z.number(),
   }).default(undefined as never),
   mesh: z.object({
-    hubUrl: z.string().required(),
+    hubUrl: z.string(),
     project: z.string().required(),
     agentId: z.string(),
     caps: z.array(z.string()).default([]),
