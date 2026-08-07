@@ -47,7 +47,7 @@ The four model-facing tools — `a2a_peers`, `a2a_send`, `a2a_wait`, `a2a_cancel
 
 ## Web connection graph
 
-The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) renders this session at the center and every registered peer on the right with connecting lines, plus a manual disconnect per peer. It is a pure consumer of the host gateway's `a2a` domain — `a2a.listPeers` projects the registry through `peerView` (transport, local agent id, or endpoint host:port), `a2a.disconnect` calls `unregisterPeer`. The wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
+The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) draws a real graph: this session at the center, every registered peer on an orbit around it, and one SVG edge per link, with a manual disconnect per peer. It is a pure consumer of the host gateway's `a2a` domain — `a2a.listPeers` projects the registry through `peerView` (transport, local agent id, or endpoint host:port), `a2a.disconnect` calls `unregisterPeer`. The wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
 
 ## Model Experience
 

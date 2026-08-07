@@ -47,7 +47,7 @@
 
 ## Web 连接图
 
-Web GUI 的 A2A 标签页（`@dpskh/ui-a2a`，一个 `conversation.view` 条目）把本会话置于中央、右侧列出每个已注册 peer，并以连线连接，每个 peer 提供手动断开按钮。它是 host 网关 `a2a` 域的纯消费者——`a2a.listPeers` 通过 `peerView` 投影注册表（传输方式、本地 agent id 或端点 host:port），`a2a.disconnect` 调用 `unregisterPeer`。wire 行形状位于本包 cordis-free 的 `./view` 出口（`A2aPeerView`），客户端代码可导入它而无需加载 host 插件。
+Web GUI 的 A2A 标签页（`@dpskh/ui-a2a`，一个 `conversation.view` 条目）绘制真正的图：本会话位于中央，每个已注册 peer 环绕分布，每个链接对应一条 SVG 连线，每个 peer 提供手动断开按钮。它是 host 网关 `a2a` 域的纯消费者——`a2a.listPeers` 通过 `peerView` 投影注册表（传输方式、本地 agent id 或端点 host:port），`a2a.disconnect` 调用 `unregisterPeer`。wire 行形状位于本包 cordis-free 的 `./view` 出口（`A2aPeerView`），客户端代码可导入它而无需加载 host 插件。
 
 ## Model Experience
 
