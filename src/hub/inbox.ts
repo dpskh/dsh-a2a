@@ -139,7 +139,7 @@ export class A2aHubInbox {
    * @param cursor - the client's last acknowledged sequence (default 0).
    * @returns the ordered batch and the current cursor.
    */
-  read(project: string, recipient: string, cursor = 0): A2aInboxBatch {
+  read(project: string, recipient: string, cursor: number = 0): A2aInboxBatch {
     const messages = this.domain.table('messages')
     const prefix = compositeKey([project, recipient]) + '/'
     const rows: EnvelopeRow[] = []

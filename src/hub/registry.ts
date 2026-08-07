@@ -203,7 +203,7 @@ export class A2aHubRegistry {
    * @param all - include offline members (default hides them).
    * @returns members sorted by agent id.
    */
-  listMembers(project: string, all = false): A2aMember[] {
+  listMembers(project: string, all: boolean = false): A2aMember[] {
     const now = Date.now()
     return [...this.domain.table('members').entries()]
       .filter(([key]) => key.startsWith(`${project}/`))
