@@ -11,6 +11,11 @@
   box-sizing: border-box;
   padding: 16px;
   overflow: auto;
+  /* Elevated sheet: the scrollbar thumb takes the l2 elevation tokens. The
+     declaration sits on the scroller itself because this view is the elevated
+     surface (see ui-theme styles/scrollbar.css for the rebinding contract). */
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
 }
