@@ -1,0 +1,212 @@
+/* A2A connection graph: session node at the center, peer cards on the right,
+   connected by a spine-and-arm line (pure CSS, no measurement). */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 16px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.refresh {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+}
+
+.refresh:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.error {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  overflow-wrap: anywhere;
+}
+
+.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-height: 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Graph geometry: the center card is a fixed 220px column; the spine sits
+   just right of it, and each peer arm reaches from the spine to its card. */
+.graph {
+  --dsh-a2a-center-width: 220px;
+  --dsh-a2a-gap: 48px;
+
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: var(--dsh-a2a-gap);
+  padding: 16px 8px;
+}
+
+.spine {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: calc(var(--dsh-a2a-center-width) + var(--dsh-a2a-gap) / 2);
+  width: 1px;
+  background: var(--dsw-alias-line-secondary);
+}
+
+.center {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-self: center;
+  flex: none;
+  width: var(--dsh-a2a-center-width);
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.centerLabel {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.centerId {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peers {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Each peer arm: the horizontal line from the spine to the card. */
+.peer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding-left: 16px;
+}
+
+.peer::before {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: 50%;
+  width: 16px;
+  height: 1px;
+  background: var(--dsw-alias-line-secondary);
+}
+
+.peer::after {
+  content: '';
+  position: absolute;
+  left: -20px;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-line-secondary);
+}
+
+.peerCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.badge {
+  flex: none;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.peerName {
+  flex: none;
+  max-width: 40%;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peerTarget {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disconnect {
+  flex: none;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+}
+
+.disconnect:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
