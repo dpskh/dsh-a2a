@@ -147,9 +147,8 @@ describe('ui-a2a plugin', () => {
 })
 
 describe('A2aView', () => {
-  it('renders the graph with the session node, peers, badges, and edges', async () => {
-    const api = apiClient({ peers: PEERS })
-    render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
+  it('renders the graph with the session node, peers, badges, and SVG edges', async () => {
+    const { container } = render(<A2aView {...kitProps()} api={apiClient({ peers: PEERS })} t={makeTranslate(zh, commonZh)} />)
     expect(screen.getByText('A2A 连接')).toBeTruthy()
     await screen.findByText('tarkio')
     expect(screen.getByText('main-agent')).toBeTruthy()
@@ -157,6 +156,21 @@ describe('A2aView', () => {
     expect(screen.getByText('127.0.0.1:4319')).toBeTruthy()
     expect(screen.getAllByText('断开')).toHaveLength(2)
     expect(screen.getAllByText('http')).toHaveLength(1)
+    // One edge per peer, from the center node to the peer's orbit position
+    // (n=2: straight up and straight down in the percent viewBox).
+    const edges = container.querySelectorAll('svg line')
+    expect(edges).toHaveLength(2)
+    expect(edges[0]!.getAttribute('x1')).toBe('50')
+    expect(edges[0]!.getAttribute('y1')).toBe('50')
+    expect(edges[0]!.getAttribute('x2')).toBe('50')
+    expect(edges[0]!.getAttribute('y2')).toBe('7')
+    expect(edges[1]!.getAttribute('x2')).toBe('50')
+    expect(edges[1]!.getAttribute('y2')).toBe('93')
+    // Peer nodes sit on their edge endpoints.
+    const nodes = container.querySelectorAll('[class*="_peer_"]')
+    expect(nodes).toHaveLength(2)
+    expect((nodes[0] as HTMLElement).style.left).toBe('50%')
+    expect((nodes[1] as HTMLElement).style.top).toBe('93%')
   })
 
   it('shows the loading placeholder until the listing settles, then the empty state for zero peers', async () => {
@@ -166,15 +180,18 @@ describe('A2aView', () => {
     expect(await screen.findByText(/暂无已连接的 agent/)).toBeTruthy()
   })
 
-  it('disconnects one peer through the wire verb and removes its row', async () => {
+  it('disconnects one peer through the wire verb and removes its node and edge', async () => {
     const api = apiClient({ peers: PEERS })
-    render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
+    const { container } = render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     const buttons = await screen.findAllByText('断开')
     fireEvent.click(buttons[1]!)
     await waitFor(() => {
       expect(screen.queryByText('tarkio')).toBeNull()
     })
     expect(screen.getByText('main-agent')).toBeTruthy()
+    // The removed link leaves one edge and one node.
+    expect(container.querySelectorAll('svg line')).toHaveLength(1)
+    expect(container.querySelectorAll('[class*="_peer_"]')).toHaveLength(1)
   })
 
   it('keeps the graph and surfaces a banner when a disconnect is rejected', async () => {

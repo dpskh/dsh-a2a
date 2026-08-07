@@ -61,36 +61,39 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* Graph geometry: the center card is a fixed 220px column; the spine sits
-   just right of it, and each peer arm reaches from the spine to its card. */
+/* The graph canvas: peers are absolutely positioned on percentage
+   coordinates, so the container owns a fixed minimum height. */
 .graph {
-  --dsh-a2a-center-width: 220px;
-  --dsh-a2a-gap: 48px;
-
   position: relative;
-  display: flex;
   flex: 1;
-  min-height: 0;
-  gap: var(--dsh-a2a-gap);
-  padding: 16px 8px;
+  min-height: 320px;
+  margin-top: 4px;
 }
 
-.spine {
+.edges {
   position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: calc(var(--dsh-a2a-center-width) + var(--dsh-a2a-gap) / 2);
-  width: 1px;
-  background: var(--dsw-alias-line-secondary);
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.edges line {
+  stroke: var(--dsw-alias-line-secondary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
 }
 
 .center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  align-self: center;
-  flex: none;
-  width: var(--dsh-a2a-center-width);
+  width: 200px;
   box-sizing: border-box;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
@@ -111,46 +114,14 @@
   white-space: nowrap;
 }
 
-.peers {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-/* Each peer arm: the horizontal line from the spine to the card. */
+/* One peer node on the orbit; its center sits on the percentage coordinate
+   the edge targets, so the line appears to plug into the card. */
 .peer {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-height: 48px;
-  padding-left: 16px;
-}
-
-.peer::before {
-  content: '';
   position: absolute;
-  left: -16px;
-  top: 50%;
-  width: 16px;
-  height: 1px;
-  background: var(--dsw-alias-line-secondary);
-}
-
-.peer::after {
-  content: '';
-  position: absolute;
-  left: -20px;
-  top: calc(50% - 3px);
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-line-secondary);
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  width: 300px;
+  max-width: 46%;
 }
 
 .peerCard {
@@ -158,7 +129,6 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
