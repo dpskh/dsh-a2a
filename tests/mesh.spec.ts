@@ -84,8 +84,9 @@ describe('A2aMeshService', () => {
       expect(delivered.source.msgId).toBe(sent.msgId)
 
       // A's inbox now holds the delivery receipt.
-      await vi.waitFor(() => {
-        void expect(a.client.inbox()).resolves.toMatchObject([])
+      await vi.waitFor(async () => {
+        const items = await a.client.inbox()
+        expect(items.some(item => item.kind === 'delivery_receipt' && item.receiptFor === sent.msgId)).toBe(true)
       })
       const receipts = await a.client.inbox()
       expect(receipts).toHaveLength(1)
