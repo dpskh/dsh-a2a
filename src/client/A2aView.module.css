@@ -180,3 +180,32 @@
 .disconnect:hover {
   border-color: var(--dsw-alias-border-l3);
 }
+
+.leave {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+}
+
+.leave:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.statusonline {
+  color: var(--dsw-alias-label-primary);
+}
+
+.statusstale {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.statusoffline {
+  opacity: 0.55;
+}

@@ -29,13 +29,14 @@ afterEach(cleanup)
 const SID = 'session-a2a-test' as SessionId
 
 const PEERS: readonly A2aPeerView[] = [
-  { id: 'peer-local', name: 'main-agent', transport: 'local', target: 'main' },
-  { id: 'peer-http', name: 'tarkio', transport: 'http', target: '127.0.0.1:4319' },
+  { id: 'hub-main', name: 'Hub main', transport: 'hub', target: 'demo', status: 'online', caps: ['shell'] },
+  { id: 'caller-main', name: 'caller-main', transport: 'hub', target: 'demo', status: 'stale', caps: [] },
 ]
 
 /** Scripted api client over the a2a domain only (the view touches nothing else). */
 function apiClient(script: {
   peers?: readonly A2aPeerView[]
+  joined?: boolean
   listFailsWith?: { code: string; message: string }
   disconnectFailsWith?: { code: string; message: string }
   onList?: () => void
@@ -47,27 +48,26 @@ function apiClient(script: {
         return script.listFailsWith === undefined
           ? {
             rpcId: 'rpc-1' as never,
-            result: { ok: true as const, value: { peers: script.peers ?? [] } },
+            result: {
+              ok: true as const,
+              value: { joined: script.joined ?? true, project: 'demo', peers: script.peers ?? [] },
+            },
           }
           : {
             rpcId: 'rpc-1' as never,
             result: { ok: false as const, error: { ...script.listFailsWith, details: {} } },
           }
       },
-      disconnect: async (request: { id: string }) => {
+      disconnect: async () => {
         if (script.disconnectFailsWith !== undefined) {
           return {
             rpcId: 'rpc-2' as never,
             result: { ok: false as const, error: { ...script.disconnectFailsWith, details: {} } },
           }
         }
-        const id = request.id
         return {
           rpcId: 'rpc-2' as never,
-          result: {
-            ok: true as const,
-            value: { removed: script.peers?.some(peer => peer.id === id) ?? false },
-          },
+          result: { ok: true as const, value: { removed: true } },
         }
       },
     },
@@ -147,17 +147,19 @@ describe('ui-a2a plugin', () => {
 })
 
 describe('A2aView', () => {
-  it('renders the graph with the session node, peers, badges, and SVG edges', async () => {
+  it('renders the graph with the session node, members, statuses, and SVG edges', async () => {
     const { container } = render(<A2aView {...kitProps()} api={apiClient({ peers: PEERS })} t={makeTranslate(zh, commonZh)} />)
     expect(screen.getByText('A2A 连接')).toBeTruthy()
-    await screen.findByText('tarkio')
-    expect(screen.getByText('main-agent')).toBeTruthy()
+    await screen.findByText('Hub main')
+    expect(screen.getByText('caller-main')).toBeTruthy()
     expect(screen.getByText('本会话')).toBeTruthy()
-    expect(screen.getByText('127.0.0.1:4319')).toBeTruthy()
+    expect(screen.getByText('demo')).toBeTruthy()
     expect(screen.getAllByText('断开')).toHaveLength(2)
-    expect(screen.getAllByText('http')).toHaveLength(1)
-    // One edge per peer, from the center node to the peer's orbit position
-    // (n=2: straight up and straight down in the percent viewBox).
+    expect(screen.getAllByText('online')).toHaveLength(1)
+    expect(screen.getAllByText('stale')).toHaveLength(1)
+    expect(screen.getByText('离开项目')).toBeTruthy()
+    // One edge per member, from the center node to the member's orbit
+    // position (n=2: straight up and straight down in the percent viewBox).
     const edges = container.querySelectorAll('svg line')
     expect(edges).toHaveLength(2)
     expect(edges[0]!.getAttribute('x1')).toBe('50')
@@ -166,41 +168,56 @@ describe('A2aView', () => {
     expect(edges[0]!.getAttribute('y2')).toBe('7')
     expect(edges[1]!.getAttribute('x2')).toBe('50')
     expect(edges[1]!.getAttribute('y2')).toBe('93')
-    // Peer nodes sit on their edge endpoints.
+    // Member nodes sit on their edge endpoints.
     const nodes = container.querySelectorAll('[class*="_peer_"]')
     expect(nodes).toHaveLength(2)
     expect((nodes[0] as HTMLElement).style.left).toBe('50%')
     expect((nodes[1] as HTMLElement).style.top).toBe('93%')
   })
 
-  it('shows the loading placeholder until the listing settles, then the empty state for zero peers', async () => {
+  it('shows the loading placeholder, the solo joined state, and the not-joined state', async () => {
     const api = apiClient({ peers: [] })
-    render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
+    const { container } = render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     expect(screen.getByText('加载中…')).toBeTruthy()
+    // Joined with no other members: the center node alone, no edges.
+    await screen.findByText('本会话')
+    expect(container.querySelectorAll('svg line')).toHaveLength(0)
+    // Not joined: the empty guidance.
+    const notJoined = apiClient({ peers: [], joined: false })
+    render(<A2aView {...kitProps()} api={notJoined} t={makeTranslate(zh, commonZh)} />)
     expect(await screen.findByText(/暂无已连接的 agent/)).toBeTruthy()
   })
 
-  it('disconnects one peer through the wire verb and removes its node and edge', async () => {
+  it('leaves the project through the wire verb and clears the graph', async () => {
     const api = apiClient({ peers: PEERS })
     const { container } = render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     const buttons = await screen.findAllByText('断开')
     fireEvent.click(buttons[1]!)
     await waitFor(() => {
-      expect(screen.queryByText('tarkio')).toBeNull()
+      expect(screen.queryByText('Hub main')).toBeNull()
     })
-    expect(screen.getByText('main-agent')).toBeTruthy()
-    // The removed link leaves one edge and one node.
-    expect(container.querySelectorAll('svg line')).toHaveLength(1)
-    expect(container.querySelectorAll('[class*="_peer_"]')).toHaveLength(1)
+    // Leaving clears every node and edge.
+    expect(container.querySelectorAll('svg line')).toHaveLength(0)
+    expect(container.querySelectorAll('[class*="_peer_"]')).toHaveLength(0)
   })
 
-  it('keeps the graph and surfaces a banner when a disconnect is rejected', async () => {
+  it('leaves via the dedicated leave button', async () => {
+    const api = apiClient({ peers: PEERS })
+    render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
+    await screen.findByText('Hub main')
+    fireEvent.click(screen.getByText('离开项目'))
+    await waitFor(() => {
+      expect(screen.queryByText('Hub main')).toBeNull()
+    })
+  })
+
+  it('keeps the graph and surfaces a banner when leaving is rejected', async () => {
     const api = apiClient({ peers: PEERS, disconnectFailsWith: { code: 'internal', message: 'nope' } })
     render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     const buttons = await screen.findAllByText('断开')
     fireEvent.click(buttons[0]!)
     expect(await screen.findByText('nope')).toBeTruthy()
-    expect(screen.getByText('tarkio')).toBeTruthy()
+    expect(screen.getByText('Hub main')).toBeTruthy()
   })
 
   it('surfaces a banner when the listing fails and refreshes on demand', async () => {
@@ -210,7 +227,7 @@ describe('A2aView', () => {
     const onList = vi.fn()
     const healthy = apiClient({ peers: PEERS, onList })
     const { container } = render(<A2aView {...kitProps()} api={healthy} t={makeTranslate(zh, commonZh)} />)
-    await screen.findByText('tarkio')
+    await screen.findByText('Hub main')
     // Mount already listed once; the refresh button re-lists on demand.
     expect(onList).toHaveBeenCalledTimes(1)
     const refreshButton = container.querySelector('button')

@@ -8,6 +8,7 @@ export const zh = {
   'view.empty': '暂无已连接的 agent。使用 /a2a start 或 /a2a join 建立连接。',
   'view.self': '本会话',
   'view.disconnect': '断开',
+  'view.leave': '离开项目',
 } satisfies Record<string, string>
 
 /** The a2a view namespace key union. */
@@ -21,4 +22,5 @@ export const en = {
   'view.empty': 'No agents connected. Use /a2a start or /a2a join to connect.',
   'view.self': 'This session',
   'view.disconnect': 'Disconnect',
+  'view.leave': 'Leave project',
 } satisfies Record<A2aViewKey, string>

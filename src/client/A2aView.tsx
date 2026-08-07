@@ -21,6 +21,15 @@ export interface A2aViewInjected {
   readonly api: IApiClient
 }
 
+/** One mesh member as the graph renders it. */
+interface MemberNode {
+  readonly id: string
+  readonly name: string
+  readonly project: string
+  readonly status: A2aPeerView['status']
+  readonly caps: readonly string[]
+}
+
 /** Center of the graph in percent-of-container coordinates (the SVG viewBox). */
 const CENTER_X = 50
 const CENTER_Y = 50
@@ -46,7 +55,9 @@ function peerPosition(index: number, count: number): { x: number; y: number } {
 export function A2aView({
   sessionId, api, t,
 }: ConvViewProps & InjectFace<A2aViewInjected> & PropsLocale<'a2a'>) {
-  const [peers, setPeers] = useState<readonly A2aPeerView[]>([])
+  const [joined, setJoined] = useState(false)
+  const [project, setProject] = useState<string | undefined>(undefined)
+  const [members, setMembers] = useState<readonly MemberNode[]>([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -57,7 +68,15 @@ export function A2aView({
       return
     }
     setError(null)
-    setPeers(response.result.value.peers)
+    setJoined(response.result.value.joined)
+    setProject(response.result.value.project)
+    setMembers(response.result.value.peers.map(peer => ({
+      id: peer.id,
+      name: peer.name,
+      project: peer.target,
+      status: peer.status,
+      caps: peer.caps,
+    })))
     setLoaded(true)
   }, [api])
 
@@ -65,14 +84,15 @@ export function A2aView({
     void refresh()
   }, [refresh])
 
-  const disconnect = useCallback(async (id: string) => {
-    const response = await api.a2a.disconnect({ id })
+  const leave = useCallback(async () => {
+    const response = await api.a2a.disconnect({})
     if (!response.result.ok) {
       setError(response.result.error.message)
       return
     }
     setError(null)
-    setPeers(current => current.filter(peer => peer.id !== id))
+    setJoined(false)
+    setMembers([])
   }, [api])
 
   return (
@@ -86,58 +106,81 @@ export function A2aView({
       {error !== null && <div className={css.error}>{error}</div>}
       {!loaded
         ? <div className={css.placeholder}>{t('view.loading')}</div>
-        : peers.length === 0
+        : !joined
           ? <div className={css.placeholder}>{t('view.empty')}</div>
-          : (
-            <div className={css.graph}>
-              <svg
-                className={css.edges}
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {peers.map((peer, index) => {
-                  const { x, y } = peerPosition(index, peers.length)
+          : members.length === 0
+            ? (
+              <div className={css.graph}>
+                <div className={css.center}>
+                  <span className={css.centerLabel}>{t('view.self')}</span>
+                  {/* v8 ignore next 1 -- defensive: joined listings always carry the project */}
+                  <span className={css.centerId} title={project}>{project ?? sessionId}</span>
+                </div>
+              </div>
+            )
+            : (
+              <div className={css.graph}>
+                <svg
+                  className={css.edges}
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  {members.map((member, index) => {
+                    const { x, y } = peerPosition(index, members.length)
+                    return (
+                      <line
+                        key={member.id}
+                        x1={CENTER_X}
+                        y1={CENTER_Y}
+                        x2={x}
+                        y2={y}
+                      />
+                    )
+                  })}
+                </svg>
+                <div className={css.center}>
+                  <span className={css.centerLabel}>{t('view.self')}</span>
+                  {/* v8 ignore next 1 -- defensive: joined listings always carry the project */}
+                  <span className={css.centerId} title={project}>{project ?? sessionId}</span>
+                </div>
+                {members.map((member, index) => {
+                  const { x, y } = peerPosition(index, members.length)
                   return (
-                    <line
-                      key={peer.id}
-                      x1={CENTER_X}
-                      y1={CENTER_Y}
-                      x2={x}
-                      y2={y}
-                    />
+                    <div
+                      key={member.id}
+                      className={css.peer}
+                      style={{ left: `${x}%`, top: `${y}%` }}
+                    >
+                      <div className={css.peerCard}>
+                        {/* v8 ignore next 1 -- defensive: every wire status has a class */}
+                        <span className={`${css.badge} ${css[`status${member.status}`] ?? ''}`}>
+                          {member.status}
+                        </span>
+                        <span className={css.peerName}>{member.name}</span>
+                        <span className={css.peerTarget} title={member.caps.join(',')}>
+                          {member.caps.join(',') || '-'}
+                        </span>
+                        <button
+                          type="button"
+                          className={css.disconnect}
+                          onClick={() => { void leave() }}
+                        >
+                          {t('view.disconnect')}
+                        </button>
+                      </div>
+                    </div>
                   )
                 })}
-              </svg>
-              <div className={css.center}>
-                <span className={css.centerLabel}>{t('view.self')}</span>
-                <span className={css.centerId} title={sessionId}>{sessionId}</span>
+                <button
+                  type="button"
+                  className={css.leave}
+                  onClick={() => { void leave() }}
+                >
+                  {t('view.leave')}
+                </button>
               </div>
-              {peers.map((peer, index) => {
-                const { x, y } = peerPosition(index, peers.length)
-                return (
-                  <div
-                    key={peer.id}
-                    className={css.peer}
-                    style={{ left: `${x}%`, top: `${y}%` }}
-                  >
-                    <div className={css.peerCard}>
-                      <span className={css.badge}>{peer.transport}</span>
-                      <span className={css.peerName}>{peer.name}</span>
-                      <span className={css.peerTarget} title={peer.target}>{peer.target}</span>
-                      <button
-                        type="button"
-                        className={css.disconnect}
-                        onClick={() => { void disconnect(peer.id) }}
-                      >
-                        {t('view.disconnect')}
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )}
+            )}
     </div>
   )
 }
