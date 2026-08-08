@@ -44,8 +44,9 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         },
         render: textRender,
       },
-      execute: async () => {
-        const status = await mesh.status()
+      execute: async (_args, exec) => {
+        const agentId = exec.agent?.id
+        const status = await mesh.status(agentId)
         if (!status.joined) {
           return { text: 'Not joined. Use /a2a join <project> first.' }
         }
@@ -102,8 +103,8 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         },
         render: textRender,
       },
-      execute: async () => {
-        const envelopes = await mesh.inbox()
+      execute: async (_args, exec) => {
+        const envelopes = await mesh.inbox(exec.agent?.id)
         const messages = envelopes.filter(envelope => envelope.kind === 'message')
         return {
           text: messages.length === 0

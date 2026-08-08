@@ -57,6 +57,52 @@ async function harness(options: { pollMs?: number } = {}) {
 }
 
 describe('A2aMeshService', () => {
+  it('holds independent memberships per agent and routes injections to each', async () => {
+    const { ctx, server, hubUrl, registry } = await harness()
+    await registry.createProject('mesh')
+    const agents = new Map([
+      ['agent-a', agentStub('agent-a', 'idle')],
+      ['agent-b', agentStub('agent-b', 'idle')],
+    ])
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
+    const mesh = new A2aMeshService(meshCtx, { hubUrl, project: 'mesh', pollIntervalMs: 30, heartbeatMs: 60000 })
+    try {
+      // Two agents of one workspace join the same project independently.
+      await mesh.join('agent-a')
+      await mesh.join('agent-b')
+      expect(mesh.joinedAgents()).toEqual(['agent-a', 'agent-b'])
+      expect(registry.listMembers('mesh').map(member => member.agentId)).toEqual(['agent-a', 'agent-b'])
+      const statusA = await mesh.status('agent-a')
+      const statusB = await mesh.status('agent-b')
+      expect(statusA.agentId).toBe('agent-a')
+      expect(statusB.agentId).toBe('agent-b')
+
+      // A message to agent-b injects only into agent-b's session.
+      await mesh.send('agent-b', 'for b', { from: 'agent-a' })
+      await vi.waitFor(() => {
+        expect(agents.get('agent-b')!.followup).toHaveBeenCalledTimes(1)
+      }, { timeout: 2000 })
+      expect(agents.get('agent-a')!.followup).not.toHaveBeenCalled()
+      const delivered = agents.get('agent-b')!.followup.mock.calls[0]![0] as { content: Array<{ text: string }> }
+      expect(delivered.content[0]!.text).toBe('for b')
+
+      // Leaving one agent keeps the other's membership and timers alive.
+      await mesh.leave('agent-a')
+      expect(mesh.joinedAgents()).toEqual(['agent-b'])
+      expect(registry.listMembers('mesh').map(member => member.agentId)).toEqual(['agent-b'])
+      await mesh.leave('agent-b')
+      expect(mesh.joinedAgents()).toEqual([])
+      expect(mesh.joined).toBe(false)
+    } finally {
+      await mesh.leave('agent-a')
+      await mesh.leave('agent-b')
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('joins, sends, injects idle-aware, acknowledges, and receives receipts', async () => {
     const { ctx, server, meshClient, registry } = await harness()
     await registry.createProject('mesh')
@@ -322,6 +368,9 @@ describe('A2aMeshService', () => {
     const a = meshClient('mesh', agentStub('agent-a', 'idle'))
     try {
       await expect(a.client.send('agent-b', 'hi', { from: 'agent-a' })).rejects.toThrow(/not joined/)
+      // Without an explicit sender and no configured agent id, the send
+      // resolves no membership and fails the same way.
+      await expect(a.client.send('agent-b', 'hi')).rejects.toThrow(/not joined/)
     } finally {
       await a.meshCtx.fiber.dispose()
       await server.close()

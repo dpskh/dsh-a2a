@@ -94,7 +94,7 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
     switch (command) {
       case 'hub': {
         if (positional[1] === 'status') {
-          const status = await mesh.status()
+          const status = await mesh.status(agentId)
           return {
             kind: 'success',
             text: status.joined
@@ -137,11 +137,11 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
         }
       }
       case 'leave': {
-        const status = await mesh.leave()
+        const status = await mesh.leave(agentId)
         return { kind: 'success', text: status.joined ? 'Left the project.' : 'Not joined.' }
       }
       case 'list': {
-        const status = await mesh.status()
+        const status = await mesh.status(agentId)
         if (!status.joined) return { kind: 'error', text: 'Not joined. Use /a2a join <project> first.' }
         return { kind: 'success', text: formatMembers(status.members) }
       }
@@ -162,7 +162,7 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
         }
       }
       case 'inbox': {
-        const envelopes = await mesh.inbox()
+        const envelopes = await mesh.inbox(agentId)
         if (envelopes.length === 0) return { kind: 'success', text: '(empty inbox)' }
         return {
           kind: 'success',
