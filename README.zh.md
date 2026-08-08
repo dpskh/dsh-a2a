@@ -27,7 +27,7 @@ Hub 需要路由的存储后端：挂载 `@deepseek-ai/dsh-storage`、一个后�
 
 - **Hub**（`ctx.a2aHub`）：权威项目注册表、租约保护的成员关系（`register`/`heartbeat`/`unregister`——心跳与注销必须携带注册时签发的租约 token，旧进程无法刷新新租约），以及持久化收件箱。存活度在读取时派生：`online`/`stale`/`offline`。
 - **收件箱**：按 `(project, recipient)` 流至少一次投递。`msgId` 是幂等键（重试同一 body 返回原始信封，含确认之后；换内容复用会以 `A2A_MESSAGE_ID_CONFLICT` 失败）。读取不推进游标；只有 `inbox.ack` 会——一个链槽内校验顺序、记录确认台账、推进游标，并向发送方收件箱插入 `delivery_receipt`（回执永不再回执）。崩溃后重投；消费端按 `msgId` 去重。
-- **Mesh 客户端**（`ctx.a2aMesh`）：按 agent 的成员身份——每个 join 的 agent id 在 hub 上持有自己的租约、收件箱游标与投递集合。join/leave、发送、一次性收件箱检查，以及轮询管线：读取每个已加入 agent 的收件箱并把待处理信封注入该 agent 的会话（空闲 agent 获得后续 turn，忙碌 agent 获得纯上下文注入），确认每个已投递批次。`a2a/mesh-changed` 事件宣告成员关系变化。`hubUrl` 可选：省略时客户端跟随同进程 hub 主机实际绑定的地址（含端口范围递增）；仅远程 hub 才需要显式设置。
+- **Mesh 客户端**（`ctx.a2aMesh`）：按 agent 的成员身份——每个 join 的 agent id 在 hub 上持有自己的租约、收件箱游标与投递集合。join/leave、发送、一次性收件箱检查，以及轮询管线：读取每个已加入 agent 的收件箱，把待处理消息注入该 agent 的会话（空闲 agent 获得后续 turn，忙碌 agent 获得纯上下文注入），并按流顺序确认每一个待处理信封——包括投递回执，因此回执排在消息之前也不会卡住流。成员身份跟随 agent 的生命周期：agent 被 dispose 时其租约自动注销（关闭的会话不会显示为 `online`）；某个成员的轮询失败会被隔离：其余成员照常投递，失败批次留待下一轮重试。`a2a/mesh-changed` 事件宣告成员关系变化。`hubUrl` 可选：省略时客户端跟随同进程 hub 主机实际绑定的地址（含端口范围递增）；仅远程 hub 才需要显式设置。
 
 ## 工具与命令
 

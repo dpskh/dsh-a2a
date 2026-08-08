@@ -138,12 +138,88 @@ describe('A2aMeshService', () => {
       expect(receipts).toHaveLength(1)
       expect(receipts[0]!.kind).toBe('delivery_receipt')
       expect(receipts[0]!.receiptFor).toBe(sent.msgId)
-      // The sender's poll skips receipts (they are never acknowledged).
+      // The sender's poll acknowledges receipts (advancing the cursor)
+      // without injecting them.
       await a.client.pollNow()
+      expect(a.agent.followup).not.toHaveBeenCalled()
+      expect(await a.client.inbox()).toHaveLength(0)
     } finally {
       await a.client.leave()
       await b.client.leave()
       expect(a.client.joined).toBe(false)
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('acknowledges receipts ahead of messages so the sender stream keeps draining', async () => {
+    // Auto-poll disabled (60s cadence): every step is driven by explicit
+    // pollNow calls, so the stream layout is deterministic.
+    const { ctx, server, meshClient, registry } = await harness({ pollMs: 60000 })
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      // a → b: b's ack plants a delivery receipt at the head of a's stream.
+      const first = await a.client.send('agent-b', 'first', { from: 'agent-a' })
+      await b.client.pollNow()
+      expect(b.agent.followup).toHaveBeenCalledTimes(1)
+      const receipts = await a.client.inbox()
+      expect(receipts.some(item => item.kind === 'delivery_receipt' && item.receiptFor === first.msgId)).toBe(true)
+      // b → a: a's stream now holds [receipt, message]. The receipt must be
+      // acknowledged before the message, or the hub's strict-order ack
+      // throws and the message is never delivered.
+      await b.client.send('agent-a', 'reply', { from: 'agent-b' })
+      await a.client.pollNow()
+      type Delivered = { content: Array<{ type: string; text: string }> }
+      const delivered = a.agent.followup.mock.calls[0]![0] as Delivered
+      expect(delivered.content[0]!.text).toBe('reply')
+      expect(a.agent.inject).not.toHaveBeenCalled()
+      // The whole stream drained: receipt and message both acknowledged.
+      expect(await a.client.inbox()).toHaveLength(0)
+    } finally {
+      await a.client.leave()
+      await b.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('isolates one membership poll failure so the other members keep delivering', async () => {
+    // Auto-poll disabled (60s cadence): every step is driven by explicit
+    // pollNow calls, so the failure order is deterministic.
+    const { ctx, server, meshClient, registry } = await harness({ pollMs: 60000 })
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    // B's injection always throws (mirroring a permanently failing batch,
+    // e.g. an unackable stream). Without per-membership isolation, the
+    // shared poll cycle aborts on B every cycle and A's inbox is never read.
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    b.agent.followup.mockImplementation(() => { throw new Error('boom') })
+    b.meshCtx.logger.warn = ((message: unknown) => { void message }) as typeof b.meshCtx.logger.warn
+    try {
+      // B joins first: the poll cycle visits B before A every round.
+      await b.client.join('agent-b')
+      await a.client.join('agent-a')
+      await b.client.send('agent-a', 'to a', { from: 'agent-b' })
+      await a.client.send('agent-b', 'to b', { from: 'agent-a' })
+      await b.client.pollNow()
+      await a.client.pollNow()
+      type Delivered = { content: Array<{ type: string; text: string }> }
+      const delivered = a.agent.followup.mock.calls[0]![0] as Delivered
+      expect(delivered.content[0]!.text).toBe('to a')
+      // B's failing batch stays unacknowledged for the next cycle's retry.
+      const bPending = await b.client.inbox()
+      expect(bPending.some(item => item.kind === 'message' && item.text === 'to b')).toBe(true)
+    } finally {
+      await a.client.leave()
+      await b.client.leave()
       await a.meshCtx.fiber.dispose()
       await b.meshCtx.fiber.dispose()
       await server.close()
@@ -331,6 +407,37 @@ describe('A2aMeshService', () => {
     }
   })
 
+  it('unregisters a member whose agent is disposed (session closed)', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const events: Array<{ project: string; agentId: string; joined: boolean }> = []
+    ctx.on('a2a/mesh-changed', (payload) => { events.push(payload) })
+    try {
+      await a.client.join('agent-a')
+      expect(registry.listMembers('mesh')).toHaveLength(1)
+      // The agent's session closes: the lifecycle listener leaves for it,
+      // so the hub stops showing a dead session as an online member.
+      ctx.emit('agent/disposed', { agent: a.agent } as never)
+      await vi.waitFor(() => {
+        expect(registry.listMembers('mesh')).toHaveLength(0)
+        expect(a.client.joined).toBe(false)
+      }, { timeout: 2000 })
+      expect(events.at(-1)).toEqual({ project: 'mesh', agentId: 'agent-a', joined: false })
+      // Disposing an agent without a membership is a no-op.
+      ctx.emit('agent/disposed', { agent: { id: 'stranger' } } as never)
+      expect(a.client.joined).toBe(false)
+      // A fresh join after the disposal works normally.
+      await a.client.join('agent-a')
+      expect(registry.listMembers('mesh')).toHaveLength(1)
+    } finally {
+      await a.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('skips injection when the owning agent is not registered', async () => {
     const { ctx, server, hubUrl, registry } = await harness()
     await registry.createProject('mesh')
@@ -338,15 +445,23 @@ describe('A2aMeshService', () => {
     const agent = agentStub('agent-a', 'idle')
     // The registry knows only agent-a; joining as ghost leaves no owner.
     meshCtx.provide('agents', { get: (id: string) => (id === 'ghost' ? undefined : agent) } as never)
+    const warns: unknown[] = []
+    meshCtx.logger.warn = ((message: unknown) => { warns.push(message) }) as typeof meshCtx.logger.warn
     const a = new A2aMeshService(meshCtx, { hubUrl, project: 'mesh', pollIntervalMs: 20, heartbeatMs: 60000 })
     try {
-      // Join as an agent id the registry does not know: polls run, find no
-      // owning agent, and leave the cursor untouched.
+      // Join as an agent id the registry does not know: polls find no
+      // owning agent, warn once about the paused delivery, and leave the
+      // cursor untouched.
       await a.join('ghost')
       await a.send('agent-b', 'hi', { from: 'ghost' })
       await a.pollNow()
       expect(agent.followup).not.toHaveBeenCalled()
       expect(agent.inject).not.toHaveBeenCalled()
+      const ghostWarns = warns.filter(message => String(message).includes('no live agent'))
+      expect(ghostWarns).toHaveLength(1)
+      // The pause is not re-announced on every cycle.
+      await a.pollNow()
+      expect(warns.filter(message => String(message).includes('no live agent'))).toHaveLength(1)
     } finally {
       await a.leave()
       await meshCtx.fiber.dispose()

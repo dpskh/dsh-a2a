@@ -2,11 +2,15 @@
  * The mesh client service (`ctx.a2aMesh`): one workspace's membership in a
  * hub project. Membership is per agent: each agent id that joins holds its
  * own lease, inbox cursor, and delivery set on the hub, and the shared poll
- * pipeline reads every joined agent's inbox and injects pending envelopes
- * into that agent's session (idle-aware: a follow-up turn when idle, plain
+ * pipeline reads every joined agent's inbox, injects pending messages into
+ * that agent's session (idle-aware: a follow-up turn when idle, plain
  * context injection when busy), deduplicating by msgId and acknowledging
- * each delivered envelope so the hub's at-least-once delivery advances.
- * Leaving stops the timers once empty and unregisters the lease.
+ * every pending envelope — delivery receipts included, since the hub's
+ * strictly ordered acks would otherwise block any message behind a receipt
+ * — so the hub's at-least-once delivery advances. One membership's poll
+ * failure is isolated to that membership; the other agents' delivery keeps
+ * running and the next cycle retries the failed batch. Leaving stops the
+ * timers once empty and unregisters the lease.
  * @module @dpskh/a2a/mesh
  */
 
@@ -82,7 +86,9 @@ interface Membership {
  * configured `agentId`, and callers that know their session (commands,
  * tools, the web domain) pass it explicitly. The membership table is keyed
  * by the local session agent id; the hub-registered name may differ when
- * the caller joined with `--as`.
+ * the caller joined with `--as`. Memberships track their agent's lifetime:
+ * when an agent is disposed (its session closed), its lease is unregistered
+ * automatically, so a dead session can never masquerade as an online member.
  */
 export class A2aMeshService extends Service {
   static inject = ['agents']
@@ -93,6 +99,9 @@ export class A2aMeshService extends Service {
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined
   private pollTimer: ReturnType<typeof setInterval> | undefined
   private polling = false
+  private lifecycleListening = false
+  /** Ghost memberships (joined for an agent that never registered) warned once. */
+  private readonly ghostWarned = new Set<string>()
 
   /**
    * @param ctx - Cordis context with the agent registry.
@@ -169,6 +178,8 @@ export class A2aMeshService extends Service {
         caps: this.config.caps ?? [],
       })
       this.memberships.set(resolved, { hubAgentId, leaseToken: lease.leaseToken, cursor: 0, injected: new Set() })
+      this.ghostWarned.delete(resolved)
+      this.ensureLifecycleListener()
       this.startTimers()
       this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: hubAgentId, joined: true })
     }
@@ -198,6 +209,35 @@ export class A2aMeshService extends Service {
       }
     }
     return this.status(resolved)
+  }
+
+  /**
+   * Register the agent-lifecycle listener once: when a member's agent is
+   * disposed (its session closed), the membership leaves automatically, so
+   * deliveries pause and the hub stops showing a dead session as online.
+   * The listener lives on the root context (agent disposal emits through
+   * the agent's own scope) and is unregistered with this service's fiber.
+   */
+  private ensureLifecycleListener(): void {
+    if (this.lifecycleListening) return
+    this.lifecycleListening = true
+    this.ctx.effect(() => {
+      const off = this.ctx.root.on('agent/disposed', ({ agent }) => {
+        this.handleAgentDisposed(agent.id)
+      })
+      return off
+    })
+  }
+
+  /** Auto-leave the membership of a disposed agent, if any. */
+  private handleAgentDisposed(agentId: string): void {
+    if (!this.memberships.has(agentId)) return
+    // Defensive: leave() tolerates a vanished hub itself; this guards its
+    // remaining surface so the lifecycle listener never rejects.
+    /* v8 ignore next 4 -- defensive: see above, the listener never rejects */
+    void this.leave(agentId).catch((error: unknown) => {
+      this.ctx.logger.warn(`a2a mesh: failed to leave disposed member "${agentId}": ${String(error)}`)
+    })
   }
 
   /**
@@ -358,7 +398,10 @@ export class A2aMeshService extends Service {
    * Run one poll cycle immediately: read every joined agent's pending
    * envelopes, inject them (idle-aware) into that agent, and acknowledge
    * the delivered batches. The background timer calls this on its cadence;
-   * callers may also invoke it directly to drain the inbox on demand.
+   * callers may also invoke it directly to drain the inbox on demand. One
+   * membership's failure (a transient hub error, an injection throw) is
+   * logged and isolated: its cursor stays put for the next cycle's
+   * at-least-once retry, while the remaining memberships keep delivering.
    * @returns resolution after the cycle (delivery + acknowledgment).
    */
   async pollNow(): Promise<void> {
@@ -367,35 +410,60 @@ export class A2aMeshService extends Service {
     this.polling = true
     try {
       for (const [agentId, membership] of this.memberships) {
-        const agent = this.owningAgent(agentId)
-        if (agent === undefined) continue
-        const batch = await this.hubClient()
-          .readInbox(this.config.project, membership.hubAgentId, membership.cursor)
-        const delivered: string[] = []
-        for (const envelope of batch.envelopes) {
-          if (envelope.kind === 'delivery_receipt') continue
-          /* v8 ignore next 4 -- redelivery guard: an ack failed after injection (hub ack idempotency covers it) */
-          if (membership.injected.has(envelope.msgId)) {
-            delivered.push(envelope.msgId)
-            continue
-          }
-          this.injectEnvelope(agent, envelope)
-          membership.injected.add(envelope.msgId)
-          delivered.push(envelope.msgId)
-        }
-        if (delivered.length > 0) {
-          const acked = await this.hubClient().ack(this.config.project, membership.hubAgentId, delivered)
-          membership.cursor = acked.acknowledgments
-            .map(ack => ack.serverSequence)
-            .reduce((max, seq) => Math.max(max, seq), membership.cursor)
+        try {
+          await this.pollMembership(agentId, membership)
+        } catch (error) {
+          // Transient hub failures and injection throws leave this
+          // membership's cursor untouched; the next poll retries the same
+          // batch (at-least-once semantics), and the other memberships are
+          // not starved by this one's failure.
+          this.ctx.logger.warn(`a2a mesh: poll failed for "${agentId}": ${String(error)}`)
         }
       }
-    } catch {
-      // Transient hub failures leave the cursors untouched; the next poll
-      // retries the same batches (at-least-once semantics).
-      /* v8 ignore next 1 -- defensive: transient-failure swallow, covered by design */
     } finally {
       this.polling = false
+    }
+  }
+
+  /** Deliver and acknowledge one membership's pending batch. */
+  private async pollMembership(agentId: string, membership: Membership): Promise<void> {
+    const agent = this.owningAgent(agentId)
+    if (agent === undefined) {
+      // Disposed agents are unregistered by the lifecycle listener, so this
+      // is a membership joined before its agent registered (or a registry
+      // race). Pause delivery and surface it once instead of silently
+      // accumulating: the next poll resumes as soon as the agent appears.
+      if (!this.ghostWarned.has(agentId)) {
+        this.ghostWarned.add(agentId)
+        this.ctx.logger.warn(`a2a mesh: member "${agentId}" has no live agent; deliveries pause until it registers`)
+      }
+      return
+    }
+    const batch = await this.hubClient()
+      .readInbox(this.config.project, membership.hubAgentId, membership.cursor)
+    const delivered: string[] = []
+    for (const envelope of batch.envelopes) {
+      // Delivery receipts are acknowledged like messages — the hub requires
+      // strictly in-order acks, so a receipt ahead of a message would block
+      // that message forever — but they are never injected.
+      if (envelope.kind === 'delivery_receipt') {
+        delivered.push(envelope.msgId)
+        continue
+      }
+      /* v8 ignore next 4 -- redelivery guard: an ack failed after injection (hub ack idempotency covers it) */
+      if (membership.injected.has(envelope.msgId)) {
+        delivered.push(envelope.msgId)
+        continue
+      }
+      this.injectEnvelope(agent, envelope)
+      membership.injected.add(envelope.msgId)
+      delivered.push(envelope.msgId)
+    }
+    if (delivered.length > 0) {
+      const acked = await this.hubClient().ack(this.config.project, membership.hubAgentId, delivered)
+      membership.cursor = acked.acknowledgments
+        .map(ack => ack.serverSequence)
+        .reduce((max, seq) => Math.max(max, seq), membership.cursor)
     }
   }
 
