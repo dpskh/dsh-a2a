@@ -254,6 +254,36 @@ describe('A2aMeshService', () => {
     await bare.fiber.dispose()
   })
 
+  it('keys memberships by the local session id while registering --as names on the hub', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      // The local session id addresses the membership everywhere, while the
+      // hub sees the --as name — status must not lose the membership.
+      await a.join('session-1', 'worker')
+      const status = await a.status('session-1')
+      expect(status.joined).toBe(true)
+      expect(status.agentId).toBe('worker')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['worker'])
+      // Leaving with the local id unregisters the hub name.
+      await a.leave('session-1')
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+      expect((await a.status('session-1')).joined).toBe(false)
+    } finally {
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('runs the heartbeat and poll timers on their cadence', async () => {
     const { ctx, server, meshClient, registry } = await harness()
     await registry.createProject('mesh')

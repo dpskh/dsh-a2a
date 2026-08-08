@@ -130,7 +130,7 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
       case 'join': {
         const project = positional[1]
         if (project === undefined) return { kind: 'error', text: 'usage: /a2a join <project> [--as <agentId>]' }
-        const status = await mesh.join(flagValue(flags, 'as') ?? agentId)
+        const status = await mesh.join(agentId, flagValue(flags, 'as'))
         return {
           kind: 'success',
           text: `Joined ${status.project} as ${status.agentId}\n${formatMembers(status.members)}`,

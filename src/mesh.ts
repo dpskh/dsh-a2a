@@ -68,6 +68,8 @@ export interface A2aMeshStatus {
 
 /** One agent's membership state on the hub. */
 interface Membership {
+  /** The agent id this membership is registered under on the hub. */
+  readonly hubAgentId: string
   readonly leaseToken: string
   cursor: number
   readonly injected: Set<string>
@@ -78,7 +80,9 @@ interface Membership {
  * the per-agent leases, the timers, and the injection pipeline. Every
  * operation addresses one agent id — the default resolves through the
  * configured `agentId`, and callers that know their session (commands,
- * tools, the web domain) pass it explicitly.
+ * tools, the web domain) pass it explicitly. The membership table is keyed
+ * by the local session agent id; the hub-registered name may differ when
+ * the caller joined with `--as`.
  */
 export class A2aMeshService extends Service {
   static inject = ['agents']
@@ -140,29 +144,33 @@ export class A2aMeshService extends Service {
   /**
    * Join the configured project as one agent: register, then start the
    * shared timers. Idempotent per agent — joining an already-joined agent
-   * refreshes its heartbeat. The agent id defaults to the configured
-   * `agentId`.
-   * @param agentId - the agent id to register as; defaults to the
-   * configured `agentId`.
+   * refreshes its heartbeat. The membership is keyed by the local session
+   * agent id; `as` overrides the name registered on the hub (defaults to
+   * the session agent id).
+   * @param agentId - the local session agent id to register as; defaults to
+   * the configured `agentId`.
+   * @param as - the hub-registered agent id, when it differs from the local
+   * session id (`/a2a join --as`).
    * @returns the membership status of that agent.
    */
-  async join(agentId?: string): Promise<A2aMeshStatus> {
+  async join(agentId?: string, as?: string): Promise<A2aMeshStatus> {
     const resolved = this.resolveAgentId(agentId)
+    const hubAgentId = as ?? resolved
     const existing = this.memberships.get(resolved)
     if (existing !== undefined) {
       await this.heartbeatOnce(resolved)
     } else {
       const lease = await this.hubClient().register({
         project: this.config.project,
-        agentId: resolved,
+        agentId: hubAgentId,
         cwd: process.cwd(),
         pid: process.pid,
         sessionId: resolved,
         caps: this.config.caps ?? [],
       })
-      this.memberships.set(resolved, { leaseToken: lease.leaseToken, cursor: 0, injected: new Set() })
+      this.memberships.set(resolved, { hubAgentId, leaseToken: lease.leaseToken, cursor: 0, injected: new Set() })
       this.startTimers()
-      this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: resolved, joined: true })
+      this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: hubAgentId, joined: true })
     }
     return this.status(resolved)
   }
@@ -181,11 +189,11 @@ export class A2aMeshService extends Service {
       if (membership !== undefined) {
         this.memberships.delete(resolved)
         try {
-          await this.hubClient().unregister(this.config.project, resolved, membership.leaseToken)
+          await this.hubClient().unregister(this.config.project, membership.hubAgentId, membership.leaseToken)
         } catch {
           // The hub may be gone; the lease expires on its own then.
         }
-        this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: resolved, joined: false })
+        this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: membership.hubAgentId, joined: false })
         if (this.memberships.size === 0) this.stopTimers()
       }
     }
@@ -201,7 +209,7 @@ export class A2aMeshService extends Service {
    * @returns the stored envelope.
    */
   async send(to: string, text: string, options: { from?: string; replyTo?: string } = {}): Promise<A2aEnvelope> {
-    const from = this.resolveJoinedAgentId(options.from)
+    const from = this.resolveHubAgentId(options.from)
     return this.hubClient().send({
       msgId: randomUUID(),
       project: this.config.project,
@@ -221,7 +229,8 @@ export class A2aMeshService extends Service {
    */
   async inbox(agentId?: string): Promise<readonly A2aEnvelope[]> {
     const membership = this.resolveMembership(agentId)
-    return this.hubClient().readInbox(this.config.project, membership.agentId, membership.state.cursor).then(batch => batch.envelopes)
+    const { hubAgentId, cursor } = membership.state
+    return this.hubClient().readInbox(this.config.project, hubAgentId, cursor).then(batch => batch.envelopes)
   }
 
   /**
@@ -266,7 +275,7 @@ export class A2aMeshService extends Service {
       this.hubClient().listMembers(project),
       this.hubClient().listProjects(),
     ])
-    return { joined: true, project, agentId: resolved as string, members, projects }
+    return { joined: true, project, agentId: membership.hubAgentId, members, projects }
   }
 
   /** The membership agent id: the caller's, else config. */
@@ -291,9 +300,9 @@ export class A2aMeshService extends Service {
     return undefined
   }
 
-  /** Resolve an agent id that must hold a membership. */
-  private resolveJoinedAgentId(fallback: string | undefined): string {
-    return this.resolveMembership(fallback).agentId
+  /** The hub-registered agent id of a member that must be joined. */
+  private resolveHubAgentId(fallback: string | undefined): string {
+    return this.resolveMembership(fallback).state.hubAgentId
   }
 
   /** Resolve the membership state of an agent that must be joined. */
@@ -311,7 +320,7 @@ export class A2aMeshService extends Service {
     const membership = this.memberships.get(agentId)
     /* v8 ignore next 1 -- defensive: the timer only runs while joined */
     if (membership === undefined) return
-    await this.hubClient().heartbeat(this.config.project, agentId, membership.leaseToken)
+    await this.hubClient().heartbeat(this.config.project, membership.hubAgentId, membership.leaseToken)
   }
 
   /** Start the shared heartbeat and poll timers (idempotent). */
@@ -361,7 +370,7 @@ export class A2aMeshService extends Service {
         const agent = this.owningAgent(agentId)
         if (agent === undefined) continue
         const batch = await this.hubClient()
-          .readInbox(this.config.project, agentId, membership.cursor)
+          .readInbox(this.config.project, membership.hubAgentId, membership.cursor)
         const delivered: string[] = []
         for (const envelope of batch.envelopes) {
           if (envelope.kind === 'delivery_receipt') continue
@@ -375,7 +384,7 @@ export class A2aMeshService extends Service {
           delivered.push(envelope.msgId)
         }
         if (delivered.length > 0) {
-          const acked = await this.hubClient().ack(this.config.project, agentId, delivered)
+          const acked = await this.hubClient().ack(this.config.project, membership.hubAgentId, delivered)
           membership.cursor = acked.acknowledgments
             .map(ack => ack.serverSequence)
             .reduce((max, seq) => Math.max(max, seq), membership.cursor)

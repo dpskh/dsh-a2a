@@ -48,9 +48,9 @@ describe('handleA2a', () => {
     const mesh = stubMesh()
     const joined = await handleA2a(mesh, 'session-1', 'join mesh --as worker')
     expect(joined.text).toContain('Joined mesh')
-    expect(mesh.join).toHaveBeenCalledWith('worker')
+    expect(mesh.join).toHaveBeenCalledWith('session-1', 'worker')
     expect((await handleA2a(mesh, 'session-1', 'join mesh')).kind).toBe('success')
-    expect(mesh.join).toHaveBeenLastCalledWith('session-1')
+    expect(mesh.join).toHaveBeenLastCalledWith('session-1', undefined)
     expect((await handleA2a(mesh, 'session-1', 'leave')).kind).toBe('success')
   })
 
@@ -126,7 +126,7 @@ describe('handleA2a', () => {
     expect((await handleA2a(notJoined, 'a', 'project delete demo')).text).toContain('does not exist')
     // Boolean flags parse and leave flags unset.
     expect((await handleA2a(notJoined, 'a', 'join mesh --all')).kind).toBe('success')
-    expect(notJoined.join).toHaveBeenLastCalledWith('a')
+    expect(notJoined.join).toHaveBeenLastCalledWith('a', undefined)
   })
 
   it('sends with a reply reference and surfaces non-Error throws', async () => {
