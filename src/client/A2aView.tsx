@@ -62,7 +62,7 @@ export function A2aView({
   const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
-    const response = await api.a2a.listPeers({})
+    const response = await api.a2a.listPeers({ sessionId })
     if (!response.result.ok) {
       setError(response.result.error.message)
       return
@@ -78,14 +78,14 @@ export function A2aView({
       caps: peer.caps,
     })))
     setLoaded(true)
-  }, [api])
+  }, [api, sessionId])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
 
   const leave = useCallback(async () => {
-    const response = await api.a2a.disconnect({})
+    const response = await api.a2a.disconnect({ sessionId })
     if (!response.result.ok) {
       setError(response.result.error.message)
       return
@@ -93,7 +93,7 @@ export function A2aView({
     setError(null)
     setJoined(false)
     setMembers([])
-  }, [api])
+  }, [api, sessionId])
 
   return (
     <div className={css.root}>

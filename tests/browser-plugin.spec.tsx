@@ -41,11 +41,14 @@ function apiClient(script: {
   listFailsWith?: { code: string; message: string }
   disconnectFailsWith?: { code: string; message: string }
   onList?: () => void
+  onListPayload?: (payload: unknown) => void
+  onDisconnectPayload?: (payload: unknown) => void
 } = {}): IApiClient {
   return {
     a2a: {
-      listPeers: async () => {
+      listPeers: async (payload: unknown) => {
         script.onList?.()
+        script.onListPayload?.(payload)
         return script.listFailsWith === undefined
           ? {
             rpcId: 'rpc-1' as never,
@@ -63,7 +66,8 @@ function apiClient(script: {
             result: { ok: false as const, error: { ...script.listFailsWith, details: {} } },
           }
       },
-      disconnect: async () => {
+      disconnect: async (payload: unknown) => {
+        script.onDisconnectPayload?.(payload)
         if (script.disconnectFailsWith !== undefined) {
           return {
             rpcId: 'rpc-2' as never,
@@ -153,9 +157,13 @@ describe('ui-a2a plugin', () => {
 
 describe('A2aView', () => {
   it('renders the graph with the session node, members, statuses, and SVG edges', async () => {
-    const { container } = render(<A2aView {...kitProps()} api={apiClient({ peers: PEERS })} t={makeTranslate(zh, commonZh)} />)
+    const onListPayload = vi.fn()
+    const api = apiClient({ peers: PEERS, onListPayload })
+    const { container } = render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     expect(screen.getByText('A2A 连接')).toBeTruthy()
     await screen.findByText('Hub main')
+    // The graph addresses the host domain with the owning session id.
+    expect(onListPayload).toHaveBeenCalledWith({ sessionId: SID })
     expect(screen.getByText('caller-main')).toBeTruthy()
     expect(screen.getByText('本会话')).toBeTruthy()
     expect(screen.getByText('demo')).toBeTruthy()
@@ -215,13 +223,16 @@ describe('A2aView', () => {
   })
 
   it('leaves the project through the wire verb and clears the graph', async () => {
-    const api = apiClient({ peers: PEERS })
+    const onDisconnectPayload = vi.fn()
+    const api = apiClient({ peers: PEERS, onDisconnectPayload })
     const { container } = render(<A2aView {...kitProps()} api={api} t={makeTranslate(zh, commonZh)} />)
     const buttons = await screen.findAllByText('断开')
     fireEvent.click(buttons[1]!)
     await waitFor(() => {
       expect(screen.queryByText('Hub main')).toBeNull()
     })
+    // The leave verb carries the owning session id.
+    expect(onDisconnectPayload).toHaveBeenCalledWith({ sessionId: SID })
     // Leaving clears every node and edge.
     expect(container.querySelectorAll('svg line')).toHaveLength(0)
     expect(container.querySelectorAll('[class*="_peer_"]')).toHaveLength(0)
