@@ -515,14 +515,44 @@ describe('A2aMeshService', () => {
       heartbeatMs: 60000,
     })
     try {
-      // Register the lifecycle listener through another agent, then emit a
-      // creation for a session that never joined: no binding means it stays
+      // A creation for a session that never joined: no binding means it stays
       // out of the mesh.
-      await a.join('session-0')
-      await a.leave('session-0')
       ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
       await new Promise(resolve => setTimeout(resolve, 100))
       expect(registry.listMembers('mesh')).toHaveLength(0)
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('auto-rejoins a bound session on a cold start without any prior join', async () => {
+    const { ctx, port, server, registry, meshClient } = await harness()
+    await registry.createProject('mesh')
+    // A previous process left the binding behind; the fresh mesh service has
+    // never joined anything (the web-restart shape of the bug: the lifecycle
+    // listener used to register only on the first join, missing every
+    // agent/created of the new process).
+    const prior = meshClient('mesh', agentStub('session-1', 'idle'))
+    await prior.client.join('session-1', 'worker')
+    await prior.client.leave('session-1')
+    await prior.meshCtx.fiber.dispose()
+    expect(registry.listMembers('mesh')).toHaveLength(0)
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await vi.waitFor(() => {
+        expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['worker'])
+      }, { timeout: 2000 })
     } finally {
       await a.leave()
       await meshCtx.fiber.dispose()

@@ -144,6 +144,11 @@ export class A2aMeshService extends Service {
   constructor(ctx: Context, config: MeshConfig) {
     super(ctx, 'a2aMesh')
     this.config = config
+    // The lifecycle listeners must be live from service activation, not from
+    // the first join: a cold start (web restart, GUI opening) creates agents
+    // before any join exists, so an auto-rejoin that only listened after the
+    // first join would miss every `agent/created` of the new process.
+    this.ensureLifecycleListener()
   }
 
   /**
