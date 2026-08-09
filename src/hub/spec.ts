@@ -74,6 +74,7 @@ export const a2aEnvelopeRecord = z.object({
   serverSequence: z.number(),
   replyTo: z.string().optional(),
   replyToRef: z.string().optional(),
+  expectReply: z.boolean().optional(),
   receiptFor: z.string().optional(),
   deliveredAt: z.number().optional(),
 })
@@ -94,6 +95,7 @@ export const a2aAckRecord = z.object({
   serverSequence: z.number(),
   replyTo: z.string().optional(),
   replyToRef: z.string().optional(),
+  expectReply: z.boolean().optional(),
   receiptFor: z.string().optional(),
   acknowledgedAt: z.number(),
 })

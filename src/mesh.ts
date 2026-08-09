@@ -80,6 +80,15 @@ export const ASYNC_REPLY_GUIDANCE =
   + 'Never wait, sleep, or poll the inbox for a reply after send. '
   + 'Continue independent work; the reply will arrive as a future turn or context.'
 
+/** Canonical source for the injected reply reminder (plugin provenance, same family as the rewind guard). */
+export const A2A_REPLY_REMINDER_SOURCE = Object.freeze({ kind: 'plugin', plugin: 'a2a' } as const)
+
+/** The reminder the model sees when it ends a turn with an unanswered expect-reply message. */
+export const A2A_REPLY_REMINDER_TEXT = [
+  'You have an unanswered mesh message: a peer sent you a message expecting a reply and you have not sent one back yet.',
+  'If a reply is warranted, call `a2a_send` to the peer now; if the message genuinely needs no reply, end the turn as usual.',
+].join(' ')
+
 /** One member view plus its connection metadata. */
 export interface A2aMeshStatus {
   readonly joined: boolean
@@ -96,6 +105,10 @@ interface Membership {
   readonly leaseToken: string
   cursor: number
   readonly injected: Set<string>
+  /** When this member last received an inbound message that expects a reply. */
+  lastNeedReplyAt?: number
+  /** When this member last sent any mesh message (a reply counts). */
+  lastRepliedAt?: number
 }
 
 /**
@@ -121,6 +134,8 @@ export class A2aMeshService extends Service {
   private lifecycleListening = false
   /** Ghost memberships (joined for an agent that never registered) warned once. */
   private readonly ghostWarned = new Set<string>()
+  /** Agents+turn already shown the reply reminder, so a refused reply cannot trap the turn. */
+  private readonly reminded = new Set<string>()
 
   /**
    * @param ctx - Cordis context with the agent registry.
@@ -287,11 +302,37 @@ export class A2aMeshService extends Service {
       const offCreated = this.ctx.root.on('agent/created', ({ agent }) => {
         this.handleAgentCreated(agent.id)
       })
+      const offReminder = this.ctx.root.on('agent/turn-stopping', ({ agent, turn }) => {
+        this.remindUnreplied(agent, turn)
+      })
       return () => {
         offDisposed()
         offCreated()
+        offReminder()
       }
     })
+  }
+
+  /**
+   * The reply reminder (rewind-guard style): when a member tries to end a
+   * turn with an inbound expect-reply message still unanswered, inject a
+   * standing reminder into its next-step inbox so the turn loop keeps
+   * running and the model replies with `a2a_send` instead of closing on the
+   * peer. One reminder per agent per turn, so a deliberate "no reply needed"
+   * decision cannot trap the turn in a reminder loop.
+   */
+  private remindUnreplied(agent: Agent, turn: number): void {
+    const membership = this.memberships.get(agent.id)
+    const lastNeedReplyAt = membership?.lastNeedReplyAt
+    if (lastNeedReplyAt === undefined) return
+    if ((membership?.lastRepliedAt ?? 0) >= lastNeedReplyAt) return
+    const key = `${agent.id}:${turn}`
+    if (this.reminded.has(key)) return
+    this.reminded.add(key)
+    agent.inject(createUserMessage({
+      content: [{ type: 'text', text: A2A_REPLY_REMINDER_TEXT }],
+      source: A2A_REPLY_REMINDER_SOURCE,
+    }))
   }
 
   /** Auto-leave the membership of a disposed agent, if any. */
@@ -361,16 +402,35 @@ export class A2aMeshService extends Service {
    * and the raw message id being replied to.
    * @returns the stored envelope.
    */
-  async send(to: string, text: string, options: { from?: string; replyTo?: string } = {}): Promise<A2aEnvelope> {
-    const from = this.resolveHubAgentId(options.from)
-    return this.hubClient().send({
+  /**
+   * Send one message to a mesh member.
+   * @param to - the recipient's hub agent id.
+   * @param text - the message text.
+   * @param options - optional sender (defaults to the configured agent id),
+   * the raw message id being replied to, and whether a reply is expected
+   * (default true; the recipient's mesh reminds its agent when the message
+   * stays unanswered).
+   * @returns the stored envelope.
+   */
+  async send(
+    to: string,
+    text: string,
+    options: { from?: string; replyTo?: string; expectReply?: boolean } = {},
+  ): Promise<A2aEnvelope> {
+    const sender = this.resolveMembership(options.from)
+    const envelope = await this.hubClient().send({
       msgId: randomUUID(),
       project: this.projectName(),
-      from,
+      from: sender.state.hubAgentId,
       to,
       text,
       ...(options.replyTo === undefined ? {} : { replyTo: options.replyTo }),
+      ...(options.expectReply === undefined ? {} : { expectReply: options.expectReply }),
     })
+    // A successful send answers any pending expect-reply message: the reply
+    // reminder must not fire for a member that has already responded.
+    sender.state.lastRepliedAt = Date.now()
+    return envelope
   }
 
   /**
@@ -454,11 +514,6 @@ export class A2aMeshService extends Service {
       return this.memberships.keys().next().value
     }
     return undefined
-  }
-
-  /** The hub-registered agent id of a member that must be joined. */
-  private resolveHubAgentId(fallback: string | undefined): string {
-    return this.resolveMembership(fallback).state.hubAgentId
   }
 
   /** Resolve the membership state of an agent that must be joined. */
@@ -574,6 +629,11 @@ export class A2aMeshService extends Service {
       this.injectEnvelope(agent, envelope)
       membership.injected.add(envelope.msgId)
       delivered.push(envelope.msgId)
+      // An inbound message that expects a reply arms the reply reminder; a
+      // later successful send disarms it. Absent flag means "expects a reply".
+      if (envelope.expectReply !== false) {
+        membership.lastNeedReplyAt = Date.now()
+      }
     }
     if (delivered.length > 0) {
       const acked = await this.hubClient().ack(this.projectName(), membership.hubAgentId, delivered)

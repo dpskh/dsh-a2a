@@ -83,6 +83,8 @@ export interface A2aEnvelope {
   readonly replyTo?: string
   /** Friendly reference of the replied-to envelope, when any. */
   readonly replyToRef?: string
+  /** Whether the sender expects a reply; absent means the same as true. */
+  readonly expectReply?: boolean
   /** For receipts: the msgId of the acknowledged message. */
   readonly receiptFor?: string
   /** For receipts: when the acknowledgment landed. */
@@ -98,6 +100,8 @@ export interface A2aMessageDraft {
   readonly text: string
   readonly replyTo?: string
   readonly replyToRef?: string
+  /** Whether the sender expects a reply; the recipient's mesh reminds its agent when unanswered. */
+  readonly expectReply?: boolean
 }
 
 /** One pending-read batch: envelopes after the client's cursor. */

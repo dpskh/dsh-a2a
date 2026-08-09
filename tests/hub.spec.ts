@@ -375,6 +375,28 @@ describe('inbox', () => {
     await ctx.fiber.dispose()
   })
 
+  it('stores and restores the expectReply flag across send, read, and ledger', async () => {
+    const { inbox, registry, ctx } = await harness()
+    await join(registry, 'mesh', 'a')
+    await join(registry, 'mesh', 'b')
+    const plain = await inbox.send({ msgId: 'm1', project: 'mesh', from: 'a', to: 'b', text: 'hello' })
+    expect(plain.expectReply).toBeUndefined()
+    const flagged = await inbox.send({
+      msgId: 'm2', project: 'mesh', from: 'a', to: 'b', text: 'question', expectReply: false,
+    })
+    expect(flagged.expectReply).toBe(false)
+    const batch = inbox.read('mesh', 'b')
+    expect(batch.envelopes.find(envelope => envelope.msgId === 'm1')!.expectReply).toBeUndefined()
+    expect(batch.envelopes.find(envelope => envelope.msgId === 'm2')!.expectReply).toBe(false)
+    // The ledger keeps the flag so a retried send restores the original envelope.
+    await inbox.ack('mesh', 'b', ['m1', 'm2'])
+    const retry = await inbox.send({
+      msgId: 'm2', project: 'mesh', from: 'a', to: 'b', text: 'question', expectReply: false,
+    })
+    expect(retry.expectReply).toBe(false)
+    await ctx.fiber.dispose()
+  })
+
   it('records send and ack activity on member rows', async () => {
     const { inbox, registry, domain, ctx } = await harness()
     await join(registry, 'mesh', 'a')
@@ -544,6 +566,11 @@ describe('hub server ⇄ client', () => {
         body: JSON.stringify({}),
       }).then(r => r.json() as Promise<{ error: { code: string } }>)
       expect(noDraft.error.code).toBe('A2A_BAD_REQUEST')
+      const badExpectReply = await fetch(`${base}/api/messages.send`, {
+        method: 'POST',
+        body: JSON.stringify({ draft: { msgId: 'm1', project: 'mesh', from: 'a', to: 'b', text: 'hi', expectReply: 'yes' } }),
+      }).then(r => r.json() as Promise<{ error: { code: string } }>)
+      expect(badExpectReply.error.code).toBe('A2A_BAD_REQUEST')
       const noCursor = await fetch(`${base}/api/inbox.read`, {
         method: 'POST',
         body: JSON.stringify({ project: 'mesh', recipient: 'a' }),

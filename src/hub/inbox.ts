@@ -93,6 +93,7 @@ export class A2aHubInbox {
         serverSequence: ledger.serverSequence,
         ...(ledger.replyTo === undefined ? {} : { replyTo: ledger.replyTo }),
         ...(ledger.replyToRef === undefined ? {} : { replyToRef: ledger.replyToRef }),
+        ...(ledger.expectReply === undefined ? {} : { expectReply: ledger.expectReply }),
         /* v8 ignore next 2 -- defensive: receipts are never re-sent, so the ledger restore branch is unreachable */
         ...(ledger.receiptFor === undefined ? {} : { receiptFor: ledger.receiptFor }),
       }
@@ -125,6 +126,7 @@ export class A2aHubInbox {
       serverSequence: stream.nextSequence,
       ...(draft.replyTo === undefined ? {} : { replyTo: draft.replyTo }),
       ...(draft.replyToRef === undefined ? {} : { replyToRef: draft.replyToRef }),
+      ...(draft.expectReply === undefined ? {} : { expectReply: draft.expectReply }),
     }
     await messages.put(key, record)
     await streams.put(streamKey, { nextSequence: stream.nextSequence + 1, cursor: stream.cursor })
@@ -221,6 +223,7 @@ export class A2aHubInbox {
         serverSequence: row.serverSequence,
         ...(row.replyTo === undefined ? {} : { replyTo: row.replyTo }),
         ...(row.replyToRef === undefined ? {} : { replyToRef: row.replyToRef }),
+        ...(row.expectReply === undefined ? {} : { expectReply: row.expectReply }),
         ...(row.receiptFor === undefined ? {} : { receiptFor: row.receiptFor }),
         acknowledgedAt,
       }
@@ -291,6 +294,7 @@ export class A2aHubInbox {
       messageRef: formatMessageRef(row.recipient, row.record.serverSequence),
       ...(row.record.replyTo === undefined ? {} : { replyTo: row.record.replyTo }),
       ...(row.record.replyToRef === undefined ? {} : { replyToRef: row.record.replyToRef }),
+      ...(row.record.expectReply === undefined ? {} : { expectReply: row.record.expectReply }),
       ...(row.record.receiptFor === undefined ? {} : { receiptFor: row.record.receiptFor }),
       ...(row.record.deliveredAt === undefined ? {} : { deliveredAt: row.record.deliveredAt }),
     }

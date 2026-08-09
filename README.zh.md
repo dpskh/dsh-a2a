@@ -32,11 +32,12 @@ Hub 需要路由的存储后端：挂载 `@deepseek-ai/dsh-storage`、一个后�
 - **Mesh 客户端**（`ctx.a2aMesh`）：按 agent 的成员身份——每个 join 的 agent id 在 hub 上持有自己的租约、收件箱游标与投递集合。join/leave、发送、一次性收件箱检查，以及轮询管线：读取每个已加入 agent 的收件箱，把待处理消息注入该 agent 的会话（空闲 agent 获得后续 turn，忙碌 agent 获得纯上下文注入），并按流顺序确认每一个待处理信封——包括投递回执，因此回执排在消息之前也不会卡住流。成员身份跟随 agent 的生命周期：agent 被 dispose 时其租约自动注销（关闭的会话不会显示为 `online`）；某个成员的轮询失败会被隔离：其余成员照常投递，失败批次留待下一轮重试。`a2a/mesh-changed` 事件宣告成员关系变化。`hubUrl` 可选：省略时客户端跟随同进程 hub 主机实际绑定的地址（含端口范围递增）；仅远程 hub 才需要显式设置。
 - **绑定**（`persistBindings`，默认开）：hub 持久记住每个「会话↔注册名」关系（任何带 `sessionId` 的注册都会 upsert 它，含 `--as` 名；注销后保留）。之后不带显式名字的 join 会恢复该会话上次的注册名，而非回退到会话 id；设 `persistBindings: false` 则退回无绑定的单次行为。`autoRejoin`（默认开）把这一行为扩展到会话生命周期：当带持久绑定的 agent 注册时（会话重新打开），mesh 服务自动以恢复的名字把它 join 回来——没有绑定的新会话绝不会不请自来，失败降级为告警。绑定按项目作用域，成员离线后仍保留；注册表暴露 `listBindings`/`renameBinding`/`deleteBinding`（displayName 归 UI 所有），host 网关以 `a2a.bindingsList`/`bindingsRename`/`bindingsDelete` 域方法投影。
 - **活动**：成员行在真实的 send/ack 流量上记录 `lastActivityAt`/`lastSendAt`（心跳只推进 `lastSeenAt`），消费端可区分忙碌成员与仅心跳成员，并可为投递做动画。
+- **回复提醒**：入站消息默认期待回复，除非发送方标记 `expect_reply: false`（缺省即 true）。当已加入的 agent 试图带着未回复的 expect-reply 消息结束回合时，mesh 会往该 agent 的 next-step inbox 注入每回合一次的提醒（rewind guard 风格），让模型用 `a2a_send` 回复而不是对端落空；刻意「无需回复」的决定绝不会被循环提醒。
 
 ## 工具与命令
 
 - `a2a_peers` —— 列出已加入项目的成员（存活度、pid、cwd、能力）。
-- `a2a_send` —— 排队一条 mesh 消息（回复被动到达：以 "a2a" 来源消息注入——发送后绝不等待或轮询）。
+- `a2a_send` —— 排队一条 mesh 消息（回复被动到达：以 "a2a" 来源消息注入——发送后绝不等待或轮询）。无需答复的通知与确认可传 `expect_reply: false`。
 - `a2a_inbox` —— 一次性待处理检查（仅恢复用）。
 - `/a2a hub status`、`/a2a project create|list|delete`、`/a2a join <project> [--as <agentId>]`、`/a2a leave`、`/a2a list [--all]`、`/a2a send <agentId> <text...> [--reply-to <msgId>]`、`/a2a inbox`。
 

@@ -61,6 +61,7 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         to: { type: 'string', required: true, description: 'Recipient member agentId, from `a2a_peers`.' },
         text: { type: 'string', required: true, description: 'The message text.' },
         reply_to: { type: 'string', description: 'Optional raw msgId this message replies to.' },
+        expect_reply: { type: 'boolean', description: 'Whether this message expects a reply (default true). Set false for notifications and confirmations that need no answer.' },
       },
       output: {
         schema: {
@@ -76,6 +77,7 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         const to = args.to
         const text = args.text
         const replyTo = args.reply_to
+        const expectReply = args.expect_reply
         const agentId = exec.agent?.id
         if (agentId === undefined) {
           throw new Error('a2a_send requires an owning agent')
@@ -83,6 +85,7 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         const envelope = await mesh.send(to, text, {
           from: String(agentId),
           ...(replyTo === undefined ? {} : { replyTo }),
+          ...(expectReply === undefined ? {} : { expectReply }),
         })
         return {
           text: `Queued for ${envelope.to} ref=${envelope.messageRef} msg=${envelope.msgId}\n${ASYNC_REPLY_GUIDANCE}`,

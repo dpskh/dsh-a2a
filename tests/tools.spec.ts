@@ -75,6 +75,20 @@ describe('a2a tools', () => {
     expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a', replyTo: 'm0' })
   })
 
+  it('a2a_send forwards the expect_reply flag', async () => {
+    const mesh = stubMesh()
+    const tools = buildTools(mesh)
+    const send = tools.find(tool => tool.name === 'a2a_send')!
+    await (send.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)(
+      { to: 'b', text: 'hi', expect_reply: false }, exec,
+    )
+    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a', expectReply: false })
+    await (send.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)(
+      { to: 'b', text: 'hi' }, exec,
+    )
+    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a' })
+  })
+
   it('a2a_send queues with the passive guidance and uses the owning agent', async () => {
     const mesh = stubMesh()
     const tools = buildTools(mesh)

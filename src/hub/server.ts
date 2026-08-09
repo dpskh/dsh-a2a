@@ -82,6 +82,13 @@ function paramBoolean(params: Params, name: string): boolean {
   return value === true
 }
 
+function paramOptionalBoolean(params: Params, name: string): boolean | undefined {
+  const value = params[name]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw new A2aError(`invalid parameter: ${name}`, 'A2A_BAD_REQUEST')
+  return value
+}
+
 /** Validate a name against the mesh name rule. */
 function assertName(name: string): string {
   if (!NAME_RE.test(name)) {
@@ -109,6 +116,9 @@ function draftOf(params: Params): A2aMessageDraft {
     ...(paramOptionalString(draft, 'replyToRef') === undefined
       ? {}
       : { replyToRef: paramOptionalString(draft, 'replyToRef') as string }),
+    ...(paramOptionalBoolean(draft, 'expectReply') === undefined
+      ? {}
+      : { expectReply: paramOptionalBoolean(draft, 'expectReply') as boolean }),
   }
 }
 

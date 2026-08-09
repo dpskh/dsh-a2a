@@ -13,7 +13,9 @@ import { a2aHubDomainSpec } from '../src/hub/spec.ts'
 import { A2aHubRegistry } from '../src/hub/registry.ts'
 import { A2aHubInbox } from '../src/hub/inbox.ts'
 import { A2aHubServer } from '../src/hub/server.ts'
-import { A2aMeshService } from '../src/mesh.ts'
+import { A2aMeshService, A2A_REPLY_REMINDER_SOURCE, A2A_REPLY_REMINDER_TEXT } from '../src/mesh.ts'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 
 /** Agent stub with observable delivery verbs. */
 function agentStub(id: string, status = 'idle') {
@@ -104,7 +106,9 @@ describe('A2aMeshService', () => {
   })
 
   it('joins, sends, injects idle-aware, acknowledges, and receives receipts', async () => {
-    const { ctx, server, meshClient, registry } = await harness()
+    // Auto-poll disabled (60s cadence): the sender's poll would otherwise
+    // race the assertion and acknowledge the receipt out from under it.
+    const { ctx, server, meshClient, registry } = await harness({ pollMs: 60000 })
     await registry.createProject('mesh')
     const a = meshClient('mesh', agentStub('agent-a', 'idle'))
     const b = meshClient('mesh', agentStub('agent-b', 'idle'))
@@ -120,9 +124,8 @@ describe('A2aMeshService', () => {
       expect(sent.messageRef).toBe('agent-b:1')
 
       // B's poll injects the envelope (idle → followup) and acknowledges.
-      await vi.waitFor(() => {
-        expect(b.agent.followup).toHaveBeenCalledTimes(1)
-      }, { timeout: 2000 })
+      await b.client.pollNow()
+      expect(b.agent.followup).toHaveBeenCalledTimes(1)
       type Delivered = { content: Array<{ type: string; text: string }>; source: { kind: string; msgId: string } }
       const delivered = b.agent.followup.mock.calls[0]![0] as Delivered
       expect(delivered.content[0]!.text).toBe('hello mesh')
@@ -130,10 +133,6 @@ describe('A2aMeshService', () => {
       expect(delivered.source.msgId).toBe(sent.msgId)
 
       // A's inbox now holds the delivery receipt.
-      await vi.waitFor(async () => {
-        const items = await a.client.inbox()
-        expect(items.some(item => item.kind === 'delivery_receipt' && item.receiptFor === sent.msgId)).toBe(true)
-      })
       const receipts = await a.client.inbox()
       expect(receipts).toHaveLength(1)
       expect(receipts[0]!.kind).toBe('delivery_receipt')
@@ -822,4 +821,70 @@ it('defaults the project to main when the config omits it', async () => {
     await server.close()
     await ctx.fiber.dispose()
   }
+})
+
+describe('unanswered reply reminder', () => {
+  const signal = new AbortController().signal
+
+  it('reminds once per turn when an expect-reply message is unanswered, and stops after a reply', async () => {
+    const { ctx, server, meshClient, registry } = await harness({ pollMs: 60000 })
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    const reminderAgent = { id: 'agent-a', inject: a.agent.inject } as unknown as Agent
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      // The default expectation is a reply: a plain message arms the reminder.
+      await b.client.send('agent-a', 'question?', { from: 'agent-b' })
+      await a.client.pollNow()
+      ctx.emit('agent/turn-stopping', { agent: reminderAgent, turn: 1, signal })
+      expect(a.agent.inject).toHaveBeenCalledTimes(1)
+      const message = a.agent.inject.mock.calls[0]![0] as UserMessage
+      expect(message.content).toEqual([{ type: 'text', text: A2A_REPLY_REMINDER_TEXT }])
+      expect(message.source).toEqual(A2A_REPLY_REMINDER_SOURCE)
+      // A second stop attempt in the same turn is not reminded again: a
+      // deliberate "no reply needed" decision cannot trap the turn.
+      ctx.emit('agent/turn-stopping', { agent: reminderAgent, turn: 1, signal })
+      expect(a.agent.inject).toHaveBeenCalledTimes(1)
+      // After the agent replies, a later turn stops quietly.
+      await a.client.send('agent-b', 'answer', { from: 'agent-a' })
+      ctx.emit('agent/turn-stopping', { agent: reminderAgent, turn: 2, signal })
+      expect(a.agent.inject).toHaveBeenCalledTimes(1)
+    } finally {
+      await a.client.leave('agent-a')
+      await b.client.leave('agent-b')
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not remind for expectReply-false messages nor for non-members', async () => {
+    const { ctx, server, meshClient, registry } = await harness({ pollMs: 60000 })
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    const b = meshClient('mesh', agentStub('agent-b', 'idle'))
+    const reminderAgent = { id: 'agent-a', inject: a.agent.inject } as unknown as Agent
+    const stranger = { id: 'stranger', inject: vi.fn() } as unknown as Agent
+    try {
+      await a.client.join('agent-a')
+      await b.client.join('agent-b')
+      await b.client.send('agent-a', 'FYI', { from: 'agent-b', expectReply: false })
+      await a.client.pollNow()
+      ctx.emit('agent/turn-stopping', { agent: reminderAgent, turn: 1, signal })
+      expect(a.agent.inject).not.toHaveBeenCalled()
+      // Agents without a membership are ignored entirely.
+      ctx.emit('agent/turn-stopping', { agent: stranger, turn: 1, signal })
+      expect(stranger.inject).not.toHaveBeenCalled() // oxlint-disable-line typescript/unbound-method
+    } finally {
+      await a.client.leave('agent-a')
+      await b.client.leave('agent-b')
+      await a.meshCtx.fiber.dispose()
+      await b.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
 })
