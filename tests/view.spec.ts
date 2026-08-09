@@ -35,4 +35,18 @@ describe('peerView', () => {
   it('falls back to the agent id as the display name', () => {
     expect(peerView(member()).name).toBe('agent-a')
   })
+
+  it('carries the activity fields for the UI animations', () => {
+    expect(peerView(member({ lastActivityAt: 10, lastSendAt: 20, lastSendTo: 'agent-b' }))).toEqual({
+      id: 'agent-a',
+      name: 'agent-a',
+      transport: 'hub',
+      target: 'mesh',
+      status: 'online',
+      caps: [],
+      lastActivityAt: 10,
+      lastSendAt: 20,
+      lastSendTo: 'agent-b',
+    })
+  })
 })

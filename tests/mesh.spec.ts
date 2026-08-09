@@ -360,6 +360,284 @@ describe('A2aMeshService', () => {
     }
   })
 
+  it('restores the persisted register name on a join without --as', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      // First join under an explicit name binds session-1 ↔ worker.
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+      // The member is gone but the binding persists; a bare rejoin restores
+      // the name instead of falling back to the session id.
+      await a.join('session-1')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['worker'])
+      expect((await a.status('session-1')).agentId).toBe('worker')
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('lets the user settings override the persistBindings config', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    // A mounted settings service with a2a disabled wins over the config.
+    meshCtx.provide('settings', { get: () => ({ persistBindings: false, autoRejoin: true }) } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+      persistBindings: true,
+    })
+    try {
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      await a.join('session-1')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['session-1'])
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('lets the user settings disable autoRejoin', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    meshCtx.provide('settings', { get: () => ({ persistBindings: true, autoRejoin: false }) } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('does not restore bindings when persistBindings is disabled', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+      persistBindings: false,
+    })
+    try {
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      // Bindings are disabled: the hub still records the registration
+      // session (it always did), but the client never consults it.
+      await a.join('session-1')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['session-1'])
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('auto-rejoins a returning session on agent/created', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      // The session joins once under a name, leaves (binding persists),
+      // then its agent registers again: the lifecycle listener rejoins it
+      // under the restored name without an explicit call.
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await vi.waitFor(() => {
+        expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['worker'])
+      }, { timeout: 2000 })
+      // A creation for an already-joined agent is a no-op (no duplicate
+      // registration, no lease churn).
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(registry.listMembers('mesh')).toHaveLength(1)
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('never auto-joins a session without a binding', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      // Register the lifecycle listener through another agent, then emit a
+      // creation for a session that never joined: no binding means it stays
+      // out of the mesh.
+      await a.join('session-0')
+      await a.leave('session-0')
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('honors autoRejoin: false even for a bound session', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+      autoRejoin: false,
+    })
+    try {
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(registry.listMembers('mesh')).toHaveLength(0)
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('renames the register name on a join under a different --as', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    try {
+      await a.join('session-1', 'old-name')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['old-name'])
+      // Joining under a different name releases the old lease and registers
+      // the new one — the session's identity changes.
+      await a.join('session-1', 'new-name')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['new-name'])
+      expect((await a.status('session-1')).agentId).toBe('new-name')
+      // Joining under the same name again is a heartbeat, not a re-register.
+      await a.join('session-1', 'new-name')
+      expect(registry.listMembers('mesh').map(m => m.agentId)).toEqual(['new-name'])
+    } finally {
+      await a.leave()
+      await meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('forwards binding operations to the hub', async () => {
+    const { ctx, server, meshClient, registry } = await harness()
+    await registry.createProject('mesh')
+    const a = meshClient('mesh', agentStub('agent-a', 'idle'))
+    try {
+      await a.client.join('agent-a', 'worker')
+      await a.client.leave()
+      expect((await a.client.listBindings()).map(b => b.hubAgentId)).toEqual(['worker'])
+      const renamed = await a.client.renameBinding('worker', 'Worker Display')
+      expect(renamed.displayName).toBe('Worker Display')
+      expect(await a.client.deleteBinding('worker')).toBe(true)
+      expect(await a.client.listBindings()).toHaveLength(0)
+    } finally {
+      await a.client.leave()
+      await a.meshCtx.fiber.dispose()
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('warns when auto-rejoin fails', async () => {
+    const { ctx, port, server, registry } = await harness()
+    await registry.createProject('mesh')
+    const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+    meshCtx.provide('agents', { get: () => agentStub('session-1', 'idle') } as never)
+    const a = new A2aMeshService(meshCtx, {
+      hubUrl: `http://127.0.0.1:${port}`,
+      project: 'mesh',
+      pollIntervalMs: 30,
+      heartbeatMs: 60000,
+    })
+    const warns: unknown[] = []
+    meshCtx.logger.warn = ((message: unknown) => { warns.push(message) }) as typeof meshCtx.logger.warn
+    try {
+      await a.join('session-1', 'worker')
+      await a.leave('session-1')
+      // The hub is gone: a returning session's auto-rejoin degrades to a
+      // warning instead of failing the session startup.
+      await server.close()
+      ctx.emit('agent/created', { agent: { id: 'session-1' } } as never)
+      await vi.waitFor(() => {
+        expect(warns.some(message => String(message).includes('auto-rejoin failed'))).toBe(true)
+      }, { timeout: 2000 })
+    } finally {
+      // The membership already left and the hub is closed: only dispose.
+      await meshCtx.fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('runs the heartbeat and poll timers on their cadence', async () => {
     const { ctx, server, meshClient, registry } = await harness()
     await registry.createProject('mesh')
@@ -522,4 +800,26 @@ describe('A2aMeshService', () => {
       await ctx.fiber.dispose()
     }
   })
+})
+
+it('defaults the project to main when the config omits it', async () => {
+  const { ctx, port, server, registry } = await harness()
+  await registry.createProject('main')
+  const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+  meshCtx.provide('agents', { get: () => agentStub('agent-a', 'idle') } as never)
+  const a = new A2aMeshService(meshCtx, {
+    hubUrl: `http://127.0.0.1:${port}`,
+    pollIntervalMs: 30,
+    heartbeatMs: 60000,
+    agentId: 'agent-a',
+  })
+  try {
+    await a.join()
+    expect(registry.listMembers('main').map(m => m.agentId)).toEqual(['agent-a'])
+  } finally {
+    await a.leave()
+    await meshCtx.fiber.dispose()
+    await server.close()
+    await ctx.fiber.dispose()
+  }
 })

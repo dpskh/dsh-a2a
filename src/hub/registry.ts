@@ -13,8 +13,8 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { z } from 'zod'
 import { A2aError } from '../error.ts'
 import { compositeKey } from './spec.ts'
-import type { a2aHubDomainSpec, a2aMemberRecord } from './spec.ts'
-import type { A2aMember, A2aMemberStatus, A2aProject, A2aRegistration } from './types.ts'
+import type { a2aBindingRecord, a2aHubDomainSpec, a2aMemberRecord } from './spec.ts'
+import type { A2aBinding, A2aMember, A2aMemberStatus, A2aProject, A2aRegistration } from './types.ts'
 
 /** Heartbeat interval (ms); members refresh this often while joined. */
 export const HEARTBEAT_MS = 5_000
@@ -41,6 +41,9 @@ export class MemberConflictError extends RegistryError {}
 
 /** Not a member, or the lease token does not match the registration. */
 export class LeaseMismatchError extends RegistryError {}
+
+/** The binding does not exist (rename/delete of a never-registered name). */
+export class UnknownBindingError extends RegistryError {}
 
 type HubDomain = Domain<typeof a2aHubDomainSpec>
 
@@ -93,6 +96,7 @@ export class A2aHubRegistry {
     await projects.delete(name)
     const tables = [
       this.domain.table('members'),
+      this.domain.table('bindings'),
       this.domain.table('streams'),
       this.domain.table('messages'),
       this.domain.table('acks'),
@@ -155,6 +159,20 @@ export class A2aHubRegistry {
       leaseToken,
     }
     await members.put(key, record)
+    // Persist the session↔name binding so a later join without an explicit
+    // name can restore it. Binding display names are UI-owned; registration
+    // never overwrites one.
+    if (input.sessionId !== undefined) {
+      const bindings = this.domain.table('bindings')
+      const bindingKey = compositeKey([input.project, input.agentId])
+      const binding = bindings.get(bindingKey)
+      await bindings.put(bindingKey, {
+        ...(binding === undefined ? {} : { displayName: binding.displayName }),
+        lastSessionId: input.sessionId,
+        createdAt: binding?.createdAt ?? now,
+        updatedAt: now,
+      })
+    }
     return { member: memberView(input.project, input.agentId, record, now), leaseToken }
   }
 
@@ -214,6 +232,73 @@ export class A2aHubRegistry {
       .filter(member => all || member.status !== 'offline')
       .sort((left, right) => left.agentId.localeCompare(right.agentId))
   }
+
+  /**
+   * List the project's persistent session↔name bindings, including names
+   * whose member is currently offline (bindings survive unregistration).
+   * @param project - project name.
+   * @returns bindings sorted by name.
+   */
+  listBindings(project: string): A2aBinding[] {
+    return [...this.domain.table('bindings').entries()]
+      .filter(([key]) => key.startsWith(`${project}/`))
+      .map(([key, record]) => {
+        const hubAgentId = key.slice(project.length + 1)
+        return bindingView(project, hubAgentId, record)
+      })
+      .sort((left, right) => left.hubAgentId.localeCompare(right.hubAgentId))
+  }
+
+  /**
+   * Resolve the register name a session should restore: the binding most
+   * recently updated for that session, if any.
+   * @param project - project name.
+   * @param sessionId - the local session id.
+   * @returns the bound register name, or undefined when the session has none.
+   */
+  resolveBinding(project: string, sessionId: string): string | undefined {
+    let best: { hubAgentId: string; updatedAt: number } | undefined
+    for (const [key, record] of this.domain.table('bindings').entries()) {
+      if (!key.startsWith(`${project}/`) || record.lastSessionId !== sessionId) continue
+      const hubAgentId = key.slice(project.length + 1)
+      if (best === undefined || record.updatedAt > best.updatedAt) {
+        best = { hubAgentId, updatedAt: record.updatedAt }
+      }
+    }
+    return best?.hubAgentId
+  }
+
+  /**
+   * Set a binding's display name (UI-owned presentation; the register name
+   * itself is immutable — rebinding happens through a new registration).
+   * @param project - project name.
+   * @param hubAgentId - the register name.
+   * @param displayName - the new display name.
+   * @returns the updated binding.
+   * @throws {UnknownBindingError} when the binding does not exist.
+   */
+  async renameBinding(project: string, hubAgentId: string, displayName: string): Promise<A2aBinding> {
+    const bindings = this.domain.table('bindings')
+    const key = compositeKey([project, hubAgentId])
+    const record = bindings.get(key)
+    if (record === undefined) {
+      throw new UnknownBindingError(`unknown binding: ${hubAgentId}@${project}`)
+    }
+    const updated = await bindings.update(key, current => ({ ...current, displayName, updatedAt: Date.now() }))
+    return bindingView(project, hubAgentId, updated)
+  }
+
+  /**
+   * Delete a binding. The member row (when the name is currently online) is
+   * untouched — deletion only forgets the session↔name memory.
+   * @param project - project name.
+   * @param hubAgentId - the register name.
+   * @returns true when the binding existed.
+   */
+  async deleteBinding(project: string, hubAgentId: string): Promise<boolean> {
+    const key = compositeKey([project, hubAgentId])
+    return this.domain.table('bindings').delete(key)
+  }
 }
 
 /** Project one stored member row into its wire view. */
@@ -233,6 +318,25 @@ function memberView(
     ...(record.displayName === undefined ? {} : { displayName: record.displayName }),
     joinedAt: record.joinedAt,
     lastSeenAt: record.lastSeenAt,
+    ...(record.lastActivityAt === undefined ? {} : { lastActivityAt: record.lastActivityAt }),
+    ...(record.lastSendAt === undefined ? {} : { lastSendAt: record.lastSendAt }),
+    ...(record.lastSendTo === undefined ? {} : { lastSendTo: record.lastSendTo }),
     status: statusOf(record.lastSeenAt, now),
+  }
+}
+
+/** Project one stored binding row into its wire view. */
+function bindingView(
+  project: string,
+  hubAgentId: string,
+  record: z.infer<typeof a2aBindingRecord>,
+): A2aBinding {
+  return {
+    hubAgentId,
+    project,
+    ...(record.lastSessionId === undefined ? {} : { lastSessionId: record.lastSessionId }),
+    ...(record.displayName === undefined ? {} : { displayName: record.displayName }),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
   }
 }

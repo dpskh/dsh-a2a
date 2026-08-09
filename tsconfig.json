@@ -30,6 +30,9 @@
       "path": "../../credentials/credentials"
     },
     {
+      "path": "../../settings/settings"
+    },
+    {
       "path": "../../llm/llm"
     },
     {

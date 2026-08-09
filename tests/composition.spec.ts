@@ -100,6 +100,25 @@ describe('a2a composition', () => {
     await ctx.fiber.dispose()
   })
 
+  it('registers the mesh-behavior settings section when a settings service is mounted', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    const registered: Array<{ ns: unknown; schema: unknown; base: unknown }> = []
+    ctx.provide('settings', {
+      register: (ns: unknown, schema: unknown, options: { base?: unknown }) => {
+        registered.push({ ns, schema, base: options.base })
+        // The live section scope: get() resolves the entry until a change.
+        return { get: () => options.base, watch: () => () => {} }
+      },
+      get: () => undefined,
+    } as never)
+    await ctx.plugin(a2aApply, { mesh: { project: 'mesh', hubUrl: 'http://127.0.0.1:1', persistBindings: false } })
+    expect(registered).toHaveLength(1)
+    expect(registered[0]!.ns).toBe('a2a')
+    expect(registered[0]!.base).toEqual({ persistBindings: false, autoRejoin: true })
+    await ctx.fiber.dispose()
+  })
+
   it('mounts the hub server with a default host', async () => {
     const ctx = new Context()
     await mountStorage(ctx)
@@ -195,4 +214,21 @@ describe('a2a composition', () => {
     await sender.fiber.dispose()
     await ctx.fiber.dispose()
   })
+})
+
+it('logs the domain-open failure loud when the hub cannot start', async () => {
+  const ctx = new Context()
+  const errors: unknown[] = []
+  ctx.logger.error = ((message: unknown) => { errors.push(message) }) as typeof ctx.logger.error
+  // The storage service is present but its open refuses (a version-
+  // mismatched medium): the hub's activation failure surfaces as an
+  // explicit error instead of a silent hub-less mesh.
+  ctx.provide('storageDomain', {
+    open: async () => { throw new Error('version mismatch: medium stamped 1, spec 2') },
+  } as never)
+  await ctx.plugin(a2aApply, { hub: { host: '127.0.0.1', port: 0 } })
+  await vi.waitFor(() => {
+    expect(errors.some(message => String(message).includes('a2aHub: failed to open'))).toBe(true)
+  }, { timeout: 2000 })
+  await ctx.fiber.dispose()
 })

@@ -37,6 +37,10 @@ export function encodeTextPayload(text: string): EncodedTextPayload {
  */
 import { gzipSync, gunzipSync } from 'node:zlib'
 
+/** Decode a stored payload back to its text.
+ * @param payload - the encoded payload.
+ * @returns the decoded text.
+ */
 export function decodeTextPayload(payload: EncodedTextPayload): string {
   if (payload.encoding === 'identity') return payload.data
   const decoded = gunzip(payload.data)

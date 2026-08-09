@@ -8,6 +8,7 @@
 import { A2aError } from '../error.ts'
 import type {
   A2aAckBatch,
+  A2aBinding,
   A2aEnvelope,
   A2aInboxBatch,
   A2aMember,
@@ -62,7 +63,10 @@ export class A2aHubClient {
     return project
   }
 
-  /** List projects. */
+  /**
+   * List projects.
+   * @returns projects sorted by name.
+   */
   async listProjects(): Promise<A2aProject[]> {
     const { projects } = await this.call<{ projects: A2aProject[] }>('projects.list', {})
     return projects
@@ -128,6 +132,52 @@ export class A2aHubClient {
   async listMembers(project: string, all = false): Promise<A2aMember[]> {
     const { members } = await this.call<{ members: A2aMember[] }>('members.list', { project, all })
     return members
+  }
+
+  /**
+   * List the project's persistent session↔name bindings (offline names
+   * included — bindings survive unregistration).
+   * @param project - project name.
+   * @returns bindings sorted by name.
+   */
+  async listBindings(project: string): Promise<A2aBinding[]> {
+    const { bindings } = await this.call<{ bindings: A2aBinding[] }>('bindings.list', { project })
+    return bindings
+  }
+
+  /**
+   * Resolve the register name a session should restore.
+   * @param project - project name.
+   * @param sessionId - the local session id.
+   * @returns the bound register name, or undefined when the session has none.
+   */
+  async resolveBinding(project: string, sessionId: string): Promise<string | undefined> {
+    const { hubAgentId } = await this.call<{ hubAgentId?: string }>('bindings.resolve', { project, sessionId })
+    return hubAgentId
+  }
+
+  /**
+   * Set a binding's display name.
+   * @param project - project name.
+   * @param hubAgentId - the register name.
+   * @param displayName - the new display name.
+   * @returns the updated binding.
+   */
+  async renameBinding(project: string, hubAgentId: string, displayName: string): Promise<A2aBinding> {
+    const { binding } = await this.call<{ binding: A2aBinding }>('bindings.rename', { project, hubAgentId, displayName })
+    return binding
+  }
+
+  /**
+   * Delete a binding (forgets the session↔name memory; an online member
+   * under that name is untouched).
+   * @param project - project name.
+   * @param hubAgentId - the register name.
+   * @returns true when the binding existed.
+   */
+  async deleteBinding(project: string, hubAgentId: string): Promise<boolean> {
+    const { deleted } = await this.call<{ deleted: boolean }>('bindings.delete', { project, hubAgentId })
+    return deleted
   }
 
   /**

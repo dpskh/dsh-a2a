@@ -48,7 +48,17 @@ export class A2aHubHostService extends Service {
     this.serverConfig = config
     this.bindHost = config?.host ?? '127.0.0.1'
     this.ctx.effect(async () => {
-      const domain = await this.openDomain()
+      let domain: Awaited<ReturnType<typeof this.openDomain>>
+      try {
+        domain = await this.openDomain()
+      } catch (error) {
+        // Cordis logs async-effect startup failures without failing the
+        // composition, which would leave the mesh silently hub-less; make
+        // the refusal loud and actionable here (a version-mismatched
+        // medium, an unmounted storage backend, …).
+        this.ctx.logger.error(`a2aHub: failed to open the a2a storage domain: ${String(error)}`)
+        throw error
+      }
       this.registry = new A2aHubRegistry(domain)
       this.inbox = new A2aHubInbox(domain)
       const serverConfig = this.serverConfig

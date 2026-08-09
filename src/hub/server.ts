@@ -188,6 +188,26 @@ export class A2aHubServer {
         const project = assertName(paramString(params, 'project'))
         return Promise.resolve({ result: { members: registry.listMembers(project, paramBoolean(params, 'all')) } })
       },
+      'bindings.list': (params) => {
+        const project = assertName(paramString(params, 'project'))
+        return Promise.resolve({ result: { bindings: registry.listBindings(project) } })
+      },
+      'bindings.resolve': (params) => {
+        const project = assertName(paramString(params, 'project'))
+        const resolved = registry.resolveBinding(project, paramString(params, 'sessionId'))
+        return Promise.resolve({ result: { hubAgentId: resolved } })
+      },
+      'bindings.rename': async (params) => {
+        const project = assertName(paramString(params, 'project'))
+        const hubAgentId = assertName(paramString(params, 'hubAgentId'))
+        const binding = await registry.renameBinding(project, hubAgentId, paramString(params, 'displayName'))
+        return { result: { binding } }
+      },
+      'bindings.delete': async (params) => {
+        const project = assertName(paramString(params, 'project'))
+        const hubAgentId = assertName(paramString(params, 'hubAgentId'))
+        return { result: { deleted: await registry.deleteBinding(project, hubAgentId) } }
+      },
       'messages.send': async params => ({ result: { envelope: await inbox.send(draftOf(params)) } }),
       'inbox.read': (params) => {
         const project = assertName(paramString(params, 'project'))

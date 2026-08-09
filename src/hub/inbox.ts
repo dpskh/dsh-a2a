@@ -128,6 +128,19 @@ export class A2aHubInbox {
     }
     await messages.put(key, record)
     await streams.put(streamKey, { nextSequence: stream.nextSequence + 1, cursor: stream.cursor })
+    // Real outbound activity: the sender's member row records the send so
+    // the UI can animate delivery and distinguish busy from heartbeating.
+    // lastSendTo lets the UI fly a delivery dot toward the recipient.
+    const senderKey = compositeKey([draft.project, draft.from])
+    const sender = this.domain.table('members').get(senderKey)
+    if (sender !== undefined) {
+      await this.domain.table('members').update(senderKey, current => ({
+        ...current,
+        lastActivityAt: createdAt,
+        lastSendAt: createdAt,
+        lastSendTo: draft.to,
+      }))
+    }
     return this.toEnvelope({ project: draft.project, recipient: draft.to, msgId: draft.msgId, record })
   }
 
@@ -246,6 +259,15 @@ export class A2aHubInbox {
         })
       }
       acknowledgments.push({ messageId, serverSequence: row.serverSequence, status: 'acknowledged' })
+    }
+    // Acknowledging is real inbound activity for the recipient: record it
+    // so the UI can show busy-ness that heartbeats alone cannot.
+    const recipientKey = compositeKey([project, recipient])
+    if (this.domain.table('members').get(recipientKey) !== undefined) {
+      await this.domain.table('members').update(recipientKey, current => ({
+        ...current,
+        lastActivityAt: Date.now(),
+      }))
     }
     return { acknowledgments }
   }

@@ -21,7 +21,8 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { A2aError } from './error.ts'
 import { A2aHubClient } from './hub/client.ts'
-import type { A2aEnvelope, A2aMember, A2aProject } from './hub/types.ts'
+import { settingsNamespace } from '@deepseek-ai/dsh-settings'
+import type { A2aBinding, A2aEnvelope, A2aMember, A2aProject } from './hub/types.ts'
 import { HEARTBEAT_MS } from './hub/registry.ts'
 
 declare module 'cordis' {
@@ -40,8 +41,8 @@ export interface MeshConfig {
   /** Hub base URL, e.g. `http://127.0.0.1:4173`; omit to follow the
    * in-process hub host's bound address. */
   readonly hubUrl?: string
-  /** Project to join. */
-  readonly project: string
+  /** Project to join; defaults to `main`. */
+  readonly project?: string
   /** Default membership agent id (each agent may override on join). */
   readonly agentId?: string
   /** Capability flags advertised to other members. */
@@ -50,10 +51,28 @@ export interface MeshConfig {
   readonly pollIntervalMs?: number
   /** Heartbeat cadence in ms. */
   readonly heartbeatMs?: number
+  /**
+   * Whether session↔register-name bindings persist on the hub. When true
+   * (default), a join without an explicit `as` restores the session's last
+   * registered name, and registrations upsert the binding. When false, the
+   * mesh behaves exactly like the pre-binding version: names are one-shot
+   * and forgotten on leave.
+   */
+  readonly persistBindings?: boolean
+  /**
+   * Whether a session that has a persisted binding auto-joins back when its
+   * agent registers (a returning session reclaims its register name without
+   * an explicit join). Defaults to true; fresh sessions without a binding
+   * never join uninvited.
+   */
+  readonly autoRejoin?: boolean
 }
 
 /** Default inbox poll cadence. */
 const DEFAULT_POLL_MS = 1_000
+
+/** Default project when the config omits one. */
+export const DEFAULT_PROJECT = 'main'
 
 /** The outbound reply guidance shared by the send tool and commands. */
 export const ASYNC_REPLY_GUIDANCE =
@@ -155,7 +174,8 @@ export class A2aMeshService extends Service {
    * shared timers. Idempotent per agent — joining an already-joined agent
    * refreshes its heartbeat. The membership is keyed by the local session
    * agent id; `as` overrides the name registered on the hub (defaults to
-   * the session agent id).
+   * the session agent id, or — when bindings persist — to the session's
+   * last registered name).
    * @param agentId - the local session agent id to register as; defaults to
    * the configured `agentId`.
    * @param as - the hub-registered agent id, when it differs from the local
@@ -164,26 +184,63 @@ export class A2aMeshService extends Service {
    */
   async join(agentId?: string, as?: string): Promise<A2aMeshStatus> {
     const resolved = this.resolveAgentId(agentId)
-    const hubAgentId = as ?? resolved
+    const hubAgentId = as ?? await this.resolveRegisteredName(resolved)
     const existing = this.memberships.get(resolved)
-    if (existing !== undefined) {
+    if (existing !== undefined && existing.hubAgentId === hubAgentId) {
       await this.heartbeatOnce(resolved)
-    } else {
-      const lease = await this.hubClient().register({
-        project: this.config.project,
-        agentId: hubAgentId,
-        cwd: process.cwd(),
-        pid: process.pid,
-        sessionId: resolved,
-        caps: this.config.caps ?? [],
-      })
-      this.memberships.set(resolved, { hubAgentId, leaseToken: lease.leaseToken, cursor: 0, injected: new Set() })
-      this.ghostWarned.delete(resolved)
-      this.ensureLifecycleListener()
-      this.startTimers()
-      this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: hubAgentId, joined: true })
+      return this.status(resolved)
     }
+    if (existing !== undefined) {
+      // Rename: release the old lease (leave emits the removal, stops the
+      // timers when empty), then register under the new name below.
+      await this.leave(resolved)
+    }
+    const lease = await this.hubClient().register({
+      project: this.projectName(),
+      agentId: hubAgentId,
+      cwd: process.cwd(),
+      pid: process.pid,
+      sessionId: resolved,
+      caps: this.config.caps ?? [],
+    })
+    this.memberships.set(resolved, { hubAgentId, leaseToken: lease.leaseToken, cursor: 0, injected: new Set() })
+    this.ghostWarned.delete(resolved)
+    this.ensureLifecycleListener()
+    this.startTimers()
+    this.ctx.emit('a2a/mesh-changed', { project: this.projectName(), agentId: hubAgentId, joined: true })
     return this.status(resolved)
+  }
+
+  /**
+   * The register name for a join without an explicit `as`: the session's
+   * persisted binding when bindings are enabled, else the session id.
+   * @param sessionId - the local session agent id.
+   * @returns the register name to use.
+   */
+  private async resolveRegisteredName(sessionId: string): Promise<string> {
+    if (!this.preferences().persistBindings) return sessionId
+    return (await this.hubClient().resolveBinding(this.projectName(), sessionId)) ?? sessionId
+  }
+
+  /** The project name: the configured one, or the default. */
+  private projectName(): string {
+    return this.config.project ?? DEFAULT_PROJECT
+  }
+
+  /**
+   * The effective mesh-behavior preferences: the user settings section
+   * (when a settings service is mounted) overrides the composition config.
+   * @returns the resolved persistBindings/autoRejoin pair.
+   */
+  private preferences(): { persistBindings: boolean; autoRejoin: boolean } {
+    const settings = this.ctx.get('settings')
+    const stored = settings === undefined
+      ? undefined
+      : settings.get(settingsNamespace('a2a')) as { persistBindings?: boolean; autoRejoin?: boolean } | undefined
+    return {
+      persistBindings: stored?.persistBindings ?? this.config.persistBindings ?? true,
+      autoRejoin: stored?.autoRejoin ?? this.config.autoRejoin ?? true,
+    }
   }
 
   /**
@@ -200,11 +257,11 @@ export class A2aMeshService extends Service {
       if (membership !== undefined) {
         this.memberships.delete(resolved)
         try {
-          await this.hubClient().unregister(this.config.project, membership.hubAgentId, membership.leaseToken)
+          await this.hubClient().unregister(this.projectName(), membership.hubAgentId, membership.leaseToken)
         } catch {
           // The hub may be gone; the lease expires on its own then.
         }
-        this.ctx.emit('a2a/mesh-changed', { project: this.config.project, agentId: membership.hubAgentId, joined: false })
+        this.ctx.emit('a2a/mesh-changed', { project: this.projectName(), agentId: membership.hubAgentId, joined: false })
         if (this.memberships.size === 0) this.stopTimers()
       }
     }
@@ -212,20 +269,28 @@ export class A2aMeshService extends Service {
   }
 
   /**
-   * Register the agent-lifecycle listener once: when a member's agent is
-   * disposed (its session closed), the membership leaves automatically, so
-   * deliveries pause and the hub stops showing a dead session as online.
-   * The listener lives on the root context (agent disposal emits through
-   * the agent's own scope) and is unregistered with this service's fiber.
+   * Register the agent-lifecycle listeners once: a disposed member's agent
+   * auto-leaves (deliveries pause, the hub stops showing a dead session as
+   * online), and — when `autoRejoin` is enabled — a newly registered agent
+   * with a persisted binding auto-joins back (a returning session reclaims
+   * its register name without an explicit join). The listeners live on the
+   * root context (agent lifecycle emits through the agent's own scope) and
+   * are unregistered with this service's fiber.
    */
   private ensureLifecycleListener(): void {
     if (this.lifecycleListening) return
     this.lifecycleListening = true
     this.ctx.effect(() => {
-      const off = this.ctx.root.on('agent/disposed', ({ agent }) => {
+      const offDisposed = this.ctx.root.on('agent/disposed', ({ agent }) => {
         this.handleAgentDisposed(agent.id)
       })
-      return off
+      const offCreated = this.ctx.root.on('agent/created', ({ agent }) => {
+        this.handleAgentCreated(agent.id)
+      })
+      return () => {
+        offDisposed()
+        offCreated()
+      }
     })
   }
 
@@ -241,6 +306,54 @@ export class A2aMeshService extends Service {
   }
 
   /**
+   * Auto-rejoin a newly registered agent when autoRejoin is enabled and the
+   * session has a persisted binding — only returning sessions rejoin, so a
+   * fresh session (or one with bindings disabled) never joins uninvited.
+   * Failures degrade to a warning: a transient hub or an unknown project
+   * must not block session startup.
+   */
+  private handleAgentCreated(agentId: string): void {
+    if (!this.preferences().autoRejoin) return
+    if (this.memberships.has(agentId)) return
+    void this.resolveRegisteredName(agentId).then((name) => {
+      if (name === agentId) return
+      return this.join(agentId)
+    }).catch((error: unknown) => {
+      this.ctx.logger.warn(`a2a mesh: auto-rejoin failed for "${agentId}": ${String(error)}`)
+    })
+  }
+
+  /**
+   * List the project's persistent session↔name bindings (offline names
+   * included — bindings survive unregistration). Project-level, not tied to
+   * one membership.
+   * @returns bindings sorted by name.
+   */
+  async listBindings(): Promise<A2aBinding[]> {
+    return this.hubClient().listBindings(this.projectName())
+  }
+
+  /**
+   * Set a binding's display name (UI-owned presentation).
+   * @param hubAgentId - the register name.
+   * @param displayName - the new display name.
+   * @returns the updated binding.
+   */
+  async renameBinding(hubAgentId: string, displayName: string): Promise<A2aBinding> {
+    return this.hubClient().renameBinding(this.projectName(), hubAgentId, displayName)
+  }
+
+  /**
+   * Delete a binding (forgets the session↔name memory; an online member
+   * under that name is untouched).
+   * @param hubAgentId - the register name.
+   * @returns true when the binding existed.
+   */
+  async deleteBinding(hubAgentId: string): Promise<boolean> {
+    return this.hubClient().deleteBinding(this.projectName(), hubAgentId)
+  }
+
+  /**
    * Send one message to a member.
    * @param to - recipient member agent id.
    * @param text - message text.
@@ -252,7 +365,7 @@ export class A2aMeshService extends Service {
     const from = this.resolveHubAgentId(options.from)
     return this.hubClient().send({
       msgId: randomUUID(),
-      project: this.config.project,
+      project: this.projectName(),
       from,
       to,
       text,
@@ -270,7 +383,7 @@ export class A2aMeshService extends Service {
   async inbox(agentId?: string): Promise<readonly A2aEnvelope[]> {
     const membership = this.resolveMembership(agentId)
     const { hubAgentId, cursor } = membership.state
-    return this.hubClient().readInbox(this.config.project, hubAgentId, cursor).then(batch => batch.envelopes)
+    return this.hubClient().readInbox(this.projectName(), hubAgentId, cursor).then(batch => batch.envelopes)
   }
 
   /**
@@ -292,7 +405,10 @@ export class A2aMeshService extends Service {
     return this.hubClient().deleteProject(name)
   }
 
-  /** List hub projects. */
+  /**
+   * List hub projects.
+   * @returns projects sorted by name.
+   */
   async listProjects(): Promise<A2aProject[]> {
     return this.hubClient().listProjects()
   }
@@ -310,7 +426,7 @@ export class A2aMeshService extends Service {
     if (membership === undefined) {
       return { joined: false, members: [], projects: await this.hubClient().listProjects() }
     }
-    const project = this.config.project
+    const project = this.projectName()
     const [members, projects] = await Promise.all([
       this.hubClient().listMembers(project),
       this.hubClient().listProjects(),
@@ -360,7 +476,7 @@ export class A2aMeshService extends Service {
     const membership = this.memberships.get(agentId)
     /* v8 ignore next 1 -- defensive: the timer only runs while joined */
     if (membership === undefined) return
-    await this.hubClient().heartbeat(this.config.project, membership.hubAgentId, membership.leaseToken)
+    await this.hubClient().heartbeat(this.projectName(), membership.hubAgentId, membership.leaseToken)
   }
 
   /** Start the shared heartbeat and poll timers (idempotent). */
@@ -440,7 +556,7 @@ export class A2aMeshService extends Service {
       return
     }
     const batch = await this.hubClient()
-      .readInbox(this.config.project, membership.hubAgentId, membership.cursor)
+      .readInbox(this.projectName(), membership.hubAgentId, membership.cursor)
     const delivered: string[] = []
     for (const envelope of batch.envelopes) {
       // Delivery receipts are acknowledged like messages — the hub requires
@@ -460,7 +576,7 @@ export class A2aMeshService extends Service {
       delivered.push(envelope.msgId)
     }
     if (delivered.length > 0) {
-      const acked = await this.hubClient().ack(this.config.project, membership.hubAgentId, delivered)
+      const acked = await this.hubClient().ack(this.projectName(), membership.hubAgentId, delivered)
       membership.cursor = acked.acknowledgments
         .map(ack => ack.serverSequence)
         .reduce((max, seq) => Math.max(max, seq), membership.cursor)

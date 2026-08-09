@@ -22,6 +22,12 @@ export interface A2aPeerView {
   readonly status: A2aMember['status']
   /** Capability flags the member registered with. */
   readonly caps: readonly string[]
+  /** Last real mesh activity (send/ack), for the busy animation. */
+  readonly lastActivityAt?: number
+  /** Last outbound send, for the delivery animation. */
+  readonly lastSendAt?: number
+  /** Recipient of the last send, for the delivery animation. */
+  readonly lastSendTo?: string
 }
 
 /**
@@ -37,5 +43,8 @@ export function peerView(member: A2aMember): A2aPeerView {
     target: member.project,
     status: member.status,
     caps: member.caps,
+    ...(member.lastActivityAt === undefined ? {} : { lastActivityAt: member.lastActivityAt }),
+    ...(member.lastSendAt === undefined ? {} : { lastSendAt: member.lastSendAt }),
+    ...(member.lastSendTo === undefined ? {} : { lastSendTo: member.lastSendTo }),
   }
 }

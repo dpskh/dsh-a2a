@@ -12,8 +12,15 @@
 
 import type { Context } from 'cordis'
 import z from 'schemastery'
+import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
 import { A2aHubHostService, type A2aHubHostConfig } from './hub/host.ts'
 import { A2aMeshService, type MeshConfig } from './mesh.ts'
+
+/** Settings section over the mesh behavior switches (user overrides). */
+const MeshBehaviorSchema = z.object({
+  persistBindings: z.boolean().default(true),
+  autoRejoin: z.boolean().default(true),
+})
 import * as toolsPlugin from './tools.ts'
 import * as commandsPlugin from './commands.ts'
 
@@ -75,6 +82,8 @@ export const Config: z<Config> = z.object({
     project: z.string().required(),
     agentId: z.string(),
     caps: z.array(z.string()).default([]),
+    persistBindings: z.boolean().default(true),
+    autoRejoin: z.boolean().default(true),
     pollIntervalMs: z.number(),
     heartbeatMs: z.number(),
   }).default(undefined as never),
@@ -101,5 +110,19 @@ export function apply(ctx: Context, config: Config): void {
     // `inject` metadata the fiber resolves).
     ctx.plugin(toolsPlugin)
     ctx.plugin(commandsPlugin)
+    // User-facing switches over the mesh behavior: the settings section
+    // resolves on top of the composition entry, so a user can override
+    // persistBindings/autoRejoin per deployment without touching cordis.yml.
+    const entry = {
+      persistBindings: config.mesh.persistBindings ?? true,
+      autoRejoin: config.mesh.autoRejoin ?? true,
+    }
+    installSettingsSection(ctx, settingsNamespace('a2a'), MeshBehaviorSchema, entry, {
+      // The mesh service reads the resolved value through ctx.settings on
+      // each join; nothing derives at registration time.
+      /* v8 ignore next 4 -- empty hooks: the consumer reads the section lazily */
+      setSource: () => {},
+      onChange: () => {},
+    })
   }
 }

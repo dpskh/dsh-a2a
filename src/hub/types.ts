@@ -19,8 +19,27 @@ export interface A2aMember {
   readonly displayName?: string
   readonly joinedAt: number
   readonly lastSeenAt: number
+  /** Last real mesh activity (send/ack) — distinguishes busy from merely heartbeating. */
+  readonly lastActivityAt?: number
+  /** Last outbound send, for the UI's delivery animation. */
+  readonly lastSendAt?: number
+  /** Recipient of the last send, for the UI's delivery animation. */
+  readonly lastSendTo?: string
   /** Derived liveness, assigned by the hub at read time. */
   readonly status: A2aMemberStatus
+}
+
+/**
+ * One persistent session↔register-name binding. Keyed by the hub-registered
+ * name; the bound session is the one that last registered under it.
+ */
+export interface A2aBinding {
+  readonly hubAgentId: string
+  readonly project: string
+  readonly lastSessionId?: string
+  readonly displayName?: string
+  readonly createdAt: number
+  readonly updatedAt: number
 }
 
 /** One mesh project. */

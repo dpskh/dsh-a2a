@@ -185,6 +185,92 @@ describe('registry', () => {
   })
 })
 
+describe('bindings', () => {
+  it('upserts a session↔name binding on registration and lists it', async () => {
+    const { registry, domain, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    await registry.register({ project: 'mesh', agentId: 'worker', cwd: '/w', pid: 1, sessionId: 's-1' })
+    const bindings = registry.listBindings('mesh')
+    expect(bindings).toHaveLength(1)
+    expect(bindings[0]!.hubAgentId).toBe('worker')
+    expect(bindings[0]!.lastSessionId).toBe('s-1')
+    // A registration without a sessionId records no binding; a second
+    // session-bound name exercises the sorted listing.
+    await registry.register({ project: 'mesh', agentId: 'anon', cwd: '/w', pid: 2 })
+    await registry.register({ project: 'mesh', agentId: 'zora', cwd: '/w', pid: 3, sessionId: 's-2' })
+    expect(registry.listBindings('mesh').map(b => b.hubAgentId)).toEqual(['worker', 'zora'])
+    // A binding without a session memory renders without lastSessionId.
+    await domain.table('bindings').put('mesh/nosession', { createdAt: 1, updatedAt: 1 })
+    const noSession = registry.listBindings('mesh').find(b => b.hubAgentId === 'nosession')!
+    expect(noSession.lastSessionId).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('resolves the most recently updated binding per session', async () => {
+    const { registry, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    // Three registrations for one session: an early name refreshed later
+    // (T3) must win over a name registered in between (T2), even though the
+    // refreshed row sits earlier in storage order — the resolver keeps the
+    // newest updatedAt and must reject the older one it meets afterwards.
+    const { leaseToken } = await registry.register({
+      project: 'mesh', agentId: 'second', cwd: '/w', pid: 1, sessionId: 's-1',
+    })
+    await new Promise(resolve => setTimeout(resolve, 2))
+    await registry.register({ project: 'mesh', agentId: 'first', cwd: '/w', pid: 1, sessionId: 's-1' })
+    await new Promise(resolve => setTimeout(resolve, 2))
+    await registry.unregister('mesh', 'second', leaseToken)
+    await registry.register({ project: 'mesh', agentId: 'second', cwd: '/w', pid: 1, sessionId: 's-1' })
+    expect(registry.resolveBinding('mesh', 's-1')).toBe('second')
+    expect(registry.resolveBinding('mesh', 'stranger')).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps bindings after unregistration and restores them on rejoin', async () => {
+    const { registry, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    const { leaseToken } = await registry.register({
+      project: 'mesh', agentId: 'worker', cwd: '/w', pid: 1, sessionId: 's-1',
+    })
+    await registry.unregister('mesh', 'worker', leaseToken)
+    // The member is gone; the binding survives.
+    expect(registry.listMembers('mesh')).toHaveLength(0)
+    expect(registry.resolveBinding('mesh', 's-1')).toBe('worker')
+    await ctx.fiber.dispose()
+  })
+
+  it('renames and deletes bindings', async () => {
+    const { registry, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    const { leaseToken } = await registry.register({
+      project: 'mesh', agentId: 'worker', cwd: '/w', pid: 1, sessionId: 's-1',
+    })
+    const renamed = await registry.renameBinding('mesh', 'worker', 'Worker Display')
+    expect(renamed.displayName).toBe('Worker Display')
+    expect(registry.listBindings('mesh')[0]!.displayName).toBe('Worker Display')
+    // Re-registration preserves the UI-owned display name while updating
+    // the session memory (the old lease is unregistered first).
+    await registry.unregister('mesh', 'worker', leaseToken)
+    await registry.register({ project: 'mesh', agentId: 'worker', cwd: '/w', pid: 2, sessionId: 's-2' })
+    expect(registry.listBindings('mesh')[0]!.displayName).toBe('Worker Display')
+    expect(registry.listBindings('mesh')[0]!.lastSessionId).toBe('s-2')
+    await expect(registry.renameBinding('mesh', 'ghost', 'X')).rejects.toThrow(/unknown binding/)
+    expect(await registry.deleteBinding('mesh', 'worker')).toBe(true)
+    expect(await registry.deleteBinding('mesh', 'worker')).toBe(false)
+    expect(registry.listBindings('mesh')).toHaveLength(0)
+    await ctx.fiber.dispose()
+  })
+
+  it('clears bindings with the project', async () => {
+    const { registry, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    await registry.register({ project: 'mesh', agentId: 'worker', cwd: '/w', pid: 1, sessionId: 's-1' })
+    await registry.deleteProject('mesh')
+    expect(registry.listBindings('mesh')).toHaveLength(0)
+    await ctx.fiber.dispose()
+  })
+})
+
 describe('inbox', () => {
   it('sends idempotently and rejects content reuse', async () => {
     const { inbox, registry, ctx } = await harness()
@@ -288,6 +374,40 @@ describe('inbox', () => {
     expect(retry.text).toBe('hello')
     await ctx.fiber.dispose()
   })
+
+  it('records send and ack activity on member rows', async () => {
+    const { inbox, registry, domain, ctx } = await harness()
+    await join(registry, 'mesh', 'a')
+    await join(registry, 'mesh', 'b')
+    const before = Date.now()
+    await inbox.send({ msgId: 'm1', project: 'mesh', from: 'a', to: 'b', text: 'one' })
+    const aRecord = domain.table('members').get('mesh/a')!
+    expect(aRecord.lastSendAt).toBeGreaterThanOrEqual(before)
+    expect(aRecord.lastActivityAt).toBeGreaterThanOrEqual(before)
+    expect(aRecord.lastSendTo).toBe('b')
+    expect(domain.table('members').get('mesh/b')!.lastActivityAt).toBeUndefined()
+    await inbox.ack('mesh', 'b', ['m1'])
+    const bRecord = domain.table('members').get('mesh/b')!
+    expect(bRecord.lastActivityAt).toBeGreaterThanOrEqual(before)
+    // The wire view carries both activity fields.
+    const view = registry.listMembers('mesh').find(m => m.agentId === 'a')!
+    expect(view.lastSendAt).toBeGreaterThanOrEqual(before)
+    expect(view.lastActivityAt).toBeGreaterThanOrEqual(before)
+    await ctx.fiber.dispose()
+  })
+
+  it('tolerates send from and ack for unregistered names', async () => {
+    const { inbox, registry, domain, ctx } = await harness()
+    await ensureProject(registry, 'mesh')
+    // The wire does not require the sender to be a registered member; the
+    // activity update simply skips when there is no member row.
+    await inbox.send({ msgId: 'm1', project: 'mesh', from: 'ghost', to: 'ghost', text: 'hi' })
+    expect(domain.table('members').get('mesh/ghost')).toBeUndefined()
+    // Nor does acking require the recipient row.
+    await inbox.ack('mesh', 'ghost', ['m1'])
+    expect(domain.table('members').get('mesh/ghost')).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
 })
 
 describe('hub server ⇄ client', () => {
@@ -326,6 +446,33 @@ describe('hub server ⇄ client', () => {
     } finally {
       await server.close()
       // Closing twice is idempotent.
+      await server.close()
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('round-trips bindings over HTTP', async () => {
+    const { registry, inbox, ctx } = await harness()
+    const server = new A2aHubServer({ port: 0, registry, inbox })
+    const port = await server.listen()
+    const client = new A2aHubClient({ baseUrl: `http://127.0.0.1:${port}` })
+    try {
+      await client.createProject('mesh')
+      const lease = await client.register({
+        project: 'mesh', agentId: 'worker', cwd: '/w', pid: 7, sessionId: 's-1',
+      })
+      expect((await client.listBindings('mesh')).map(b => b.hubAgentId)).toEqual(['worker'])
+      expect((await client.listBindings('mesh'))[0]!.lastSessionId).toBe('s-1')
+      expect(await client.resolveBinding('mesh', 's-1')).toBe('worker')
+      expect(await client.resolveBinding('mesh', 'stranger')).toBeUndefined()
+      const renamed = await client.renameBinding('mesh', 'worker', 'Worker Display')
+      expect(renamed.displayName).toBe('Worker Display')
+      await expect(client.renameBinding('mesh', 'ghost', 'X')).rejects.toThrow(/unknown binding/)
+      await client.unregister('mesh', 'worker', lease.leaseToken)
+      expect(await client.deleteBinding('mesh', 'worker')).toBe(true)
+      expect(await client.deleteBinding('mesh', 'worker')).toBe(false)
+      expect(await client.listBindings('mesh')).toHaveLength(0)
+    } finally {
       await server.close()
       await ctx.fiber.dispose()
     }
