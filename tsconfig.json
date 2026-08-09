@@ -39,7 +39,7 @@
       "path": "../../tasks/tasks"
     },
     {
-      "path": "../../ui/commands"
+      "path": "../../interaction/commands"
     },
     {
       "path": "../../util/brand"
