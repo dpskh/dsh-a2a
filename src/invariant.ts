@@ -15,23 +15,28 @@ export const name = 'a2a-invariant'
 export const inject = ['invariants']
 
 /**
- * Assert the mesh membership stream stays well-formed: every
- * `a2a/mesh-changed` carries a non-empty project and agent id, and the
- * joined state never flips twice in a row (join when joined, or leave when
- * not, both indicate a membership bookkeeping bug).
+ * Assert the presence stream stays well-formed: every `a2a/presence-changed`
+ * carries a non-empty project, agent id, name, and presence id, and the
+ * connected state never flips twice in a row (connect when connected, or
+ * disconnect when not, both indicate a membership bookkeeping bug).
  */
 const install: InvariantInstaller = (ctx: Context, fail: InvariantFailure) => {
-  // Per-membership state: one process may host several memberships.
-  const joined = new Map<string, boolean>()
-  ctx.on('a2a/mesh-changed', (payload) => {
-    if (payload.project.length === 0 || payload.agentId.length === 0) {
-      fail('a2a/mesh-changed must carry non-empty project and agentId')
+  // Per-presence state: one process may host several presences.
+  const connected = new Map<string, boolean>()
+  ctx.on('a2a/presence-changed', (payload) => {
+    if (
+      payload.project.length === 0
+      || payload.agentId.length === 0
+      || payload.name.length === 0
+      || payload.presenceId.length === 0
+    ) {
+      fail('a2a/presence-changed must carry non-empty project, agentId, name, and presenceId')
     }
-    const key = `${payload.project}/${payload.agentId}`
-    if (payload.joined === joined.get(key)) {
-      fail(`a2a/mesh-changed repeated ${payload.joined ? 'join' : 'leave'} state for ${key}`)
+    const key = `${payload.project}/${payload.name}`
+    if (payload.joined === connected.get(key)) {
+      fail(`a2a/presence-changed repeated ${payload.joined ? 'connect' : 'disconnect'} state for ${key}`)
     }
-    joined.set(key, payload.joined)
+    connected.set(key, payload.joined)
   }, { global: true })
 }
 

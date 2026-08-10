@@ -7,25 +7,41 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from 'cordis'
 import { apply, buildTools } from '../src/tools.ts'
-import type { A2aMeshService } from '../src/mesh.ts'
+import type { A2aMeshService, A2aMessageView } from '../src/mesh.ts'
+import { ASYNC_REPLY_GUIDANCE } from '../src/mesh.ts'
+
+function messageView(overrides: Partial<A2aMessageView> = {}): A2aMessageView {
+  return {
+    messageId: 'm1',
+    messageRef: 'mesh:1',
+    project: 'mesh',
+    sequence: 1,
+    from: { name: 'b', presenceId: 'p-b' },
+    target: { type: 'agent', name: 'a' },
+    text: 'hello back',
+    attachments: [],
+    createdAt: 0,
+    ...overrides,
+  }
+}
 
 function stubMesh(overrides: Partial<A2aMeshService> = {}): A2aMeshService {
   return {
     status: vi.fn(async () => ({
-      joined: true, project: 'mesh', agentId: 'a',
-      members: [{ agentId: 'b', project: 'mesh', cwd: '/w', pid: 1, caps: ['shell'], joinedAt: 0, lastSeenAt: 0, status: 'online' }],
+      connected: true, project: 'mesh', name: 'a', presenceId: 'p-a',
+      peers: [{ name: 'b', presenceId: 'p-b' }],
       projects: [],
     })),
-    send: vi.fn(async (to: string, text: string) => ({
-      msgId: 'm1', kind: 'message', project: 'mesh', from: 'a', to, text,
-      createdAt: 0, serverSequence: 1, messageRef: `${to}:1`,
+    peers: vi.fn(() => [{ name: 'b', presenceId: 'p-b' }]),
+    message: vi.fn(async (options: { target: { type: 'agent' | 'project'; name?: string }; text: string }) => ({
+      message: messageView({
+        target: options.target.type === 'project'
+          ? { type: 'project' }
+          : { type: 'agent', name: options.target.name as string },
+      }),
+      recipients: options.target.type === 'project' ? ['b'] : [options.target.name as string],
     })),
-    inbox: vi.fn(async () => [
-      {
-        msgId: 'm9', kind: 'message', project: 'mesh', from: 'b', to: 'a', text: 'pending',
-        createdAt: 0, serverSequence: 1, messageRef: 'a:1',
-      },
-    ]),
+    history: vi.fn(async () => [messageView()]),
     ...overrides,
   } as unknown as A2aMeshService
 }
@@ -33,24 +49,67 @@ function stubMesh(overrides: Partial<A2aMeshService> = {}): A2aMeshService {
 const exec = { agent: { id: 'session-a' } } as never
 
 describe('a2a tools', () => {
-  it('a2a_peers lists joined members with liveness', async () => {
+  it('a2a_peers lists the current roster names', async () => {
     const mesh = stubMesh()
     const tools = buildTools(mesh)
     const peers = tools.find(tool => tool.name === 'a2a_peers')!
     const outcome = await (peers.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
-    expect(outcome.text).toContain('Joined mesh as a')
-    expect(outcome.text).toContain('- b\tonline')
+    expect(outcome.text).toBe('b')
+    expect(mesh.peers).toHaveBeenCalledWith('session-a')
   })
 
-  it('a2a_peers reports the not-joined state and an empty roster', async () => {
-    const notJoined = stubMesh({ status: vi.fn(async () => ({ joined: false, members: [], projects: [] })) })
-    const tools = buildTools(notJoined)
-    const peers = tools.find(tool => tool.name === 'a2a_peers')!
-    const outcome = await (peers.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
-    expect(outcome.text).toContain('Not joined')
-    const empty = stubMesh({ status: vi.fn(async () => ({ joined: true, project: 'mesh', agentId: 'a', members: [], projects: [] })) })
-    const emptyOutcome = await (buildTools(empty).find(tool => tool.name === 'a2a_peers')!.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
-    expect(emptyOutcome.text).toContain('(no members)')
+  it('a2a_peers reports an empty roster', async () => {
+    const mesh = stubMesh({ peers: vi.fn(() => []) })
+    const outcome = await (buildTools(mesh).find(tool => tool.name === 'a2a_peers')!.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
+    expect(outcome.text).toBe('No other Agents are present.')
+  })
+
+  it('a2a_message sends to one peer and reports the accepted reference', async () => {
+    const mesh = stubMesh()
+    const tools = buildTools(mesh)
+    const message = tools.find(tool => tool.name === 'a2a_message')!
+    const outcome = await (message.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)({
+      target: { type: 'agent', name: 'b' },
+      text: 'check the login contract',
+    }, exec)
+    expect(outcome.text).toContain('Sent to b ref=mesh:1 attachments=0')
+    expect(outcome.text).toContain(ASYNC_REPLY_GUIDANCE)
+    expect(mesh.message).toHaveBeenCalledWith(expect.objectContaining({
+      from: 'session-a',
+      target: { type: 'agent', name: 'b' },
+      text: 'check the login contract',
+    }))
+  })
+
+  it('a2a_message broadcasts to the project', async () => {
+    const mesh = stubMesh()
+    const message = buildTools(mesh).find(tool => tool.name === 'a2a_message')!
+    const outcome = await (message.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)({
+      target: { type: 'project' },
+      text: 'freeze the contract',
+    }, exec)
+    expect(outcome.text).toContain('Sent to 1 Agents ref=mesh:1')
+    expect(mesh.message).toHaveBeenCalledWith(expect.objectContaining({
+      target: { type: 'project' },
+    }))
+  })
+
+  it('a2a_history formats earlier project messages', async () => {
+    const mesh = stubMesh({ history: vi.fn(async () => [
+      messageView({ messageRef: 'mesh:2', from: { name: 'web', presenceId: 'p-web' }, target: { type: 'project' }, text: 'persisted', replyTo: 'mesh:1' }),
+      messageView({ messageRef: 'mesh:1' }),
+    ]) })
+    const history = buildTools(mesh).find(tool => tool.name === 'a2a_history')!
+    const outcome = await (history.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)({ limit: 10 }, exec)
+    expect(outcome.text).toBe('[mesh:2] web -> project replyTo=mesh:1\npersisted\n\n[mesh:1] b -> a\nhello back')
+    expect(mesh.history).toHaveBeenCalledWith('session-a', { limit: 10 })
+  })
+
+  it('a2a_history reports an empty history', async () => {
+    const mesh = stubMesh({ history: vi.fn(async () => []) })
+    const history = buildTools(mesh).find(tool => tool.name === 'a2a_history')!
+    const outcome = await (history.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)({}, exec)
+    expect(outcome.text).toBe('No messages.')
   })
 
   it('renders tool results as text blocks', () => {
@@ -60,88 +119,21 @@ describe('a2a tools', () => {
     expect(rendered).toEqual([{ type: 'text', text: 'hello' }])
   })
 
-  it('a2a_send rejects without an owning agent and forwards reply references', async () => {
-    const mesh = stubMesh()
-    const tools = buildTools(mesh)
-    const send = tools.find(tool => tool.name === 'a2a_send')!
-    await expect(
-      (send.execute as (args: Record<string, string>, e: { agent?: { id: string } }) => Promise<{ text: string }>)(
-        { to: 'b', text: 'hi' }, {},
-      ),
-    ).rejects.toThrow(/owning agent/)
-    await (send.execute as (args: Record<string, string>, e: never) => Promise<{ text: string }>)(
-      { to: 'b', text: 'hi', reply_to: 'm0' }, exec,
-    )
-    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a', replyTo: 'm0' })
-  })
-
-  it('a2a_send forwards the expect_reply flag', async () => {
-    const mesh = stubMesh()
-    const tools = buildTools(mesh)
-    const send = tools.find(tool => tool.name === 'a2a_send')!
-    await (send.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)(
-      { to: 'b', text: 'hi', expect_reply: false }, exec,
-    )
-    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a', expectReply: false })
-    await (send.execute as (args: Record<string, unknown>, e: never) => Promise<{ text: string }>)(
-      { to: 'b', text: 'hi' }, exec,
-    )
-    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'session-a' })
-  })
-
-  it('a2a_send queues with the passive guidance and uses the owning agent', async () => {
-    const mesh = stubMesh()
-    const tools = buildTools(mesh)
-    const send = tools.find(tool => tool.name === 'a2a_send')!
-    const outcome = await (send.execute as (args: Record<string, string>, e: never) => Promise<{ text: string }>)(
-      { to: 'b', text: 'hi' }, exec,
-    )
-    expect(outcome.text).toContain('Queued for b ref=b:1')
-    expect(mesh.send).toHaveBeenCalledWith('b', 'hi', { from: 'session-a' })
-  })
-
-  it('a2a_inbox shows pending messages and an empty state', async () => {
-    const mesh = stubMesh()
-    const tools = buildTools(mesh)
-    const inbox = tools.find(tool => tool.name === 'a2a_inbox')!
-    const outcome = await (inbox.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
-    expect(outcome.text).toContain('[a:1] from=b')
-    expect(outcome.text).toContain('pending')
-    const empty = stubMesh({ inbox: vi.fn(async () => []) })
-    const emptyOutcome = await (buildTools(empty).find(tool => tool.name === 'a2a_inbox')!.execute as (args: Record<string, never>, e: never) => Promise<{ text: string }>)({}, exec)
-    expect(emptyOutcome.text).toContain('(empty inbox)')
-  })
-
-  it('registers and disposes through ctx.tools', () => {
+  it('registers the tool family on ctx.tools and disposes on fiber teardown', async () => {
     const ctx = new Context()
-    const registered: unknown[] = []
-    ctx.provide('tools', { register: (definition: unknown) => {
-      registered.push(definition)
-      return () => {}
-    } } as never)
+    const registered: Array<{ name: string }> = []
+    let disposer: () => void = () => {}
+    ctx.provide('tools', {
+      register: (definition: { name: string }) => {
+        registered.push(definition)
+        disposer = vi.fn()
+        return disposer
+      },
+    } as never)
     ctx.provide('a2aMesh', stubMesh() as never)
-    apply(ctx)
-    expect(registered).toHaveLength(3)
-    void ctx.fiber.dispose()
-  })
-
-  it('registers nothing without the mesh service (inject contract)', () => {
-    const ctx = new Context()
-    const registered: unknown[] = []
-    ctx.provide('tools', { register: (definition: unknown) => {
-      registered.push(definition)
-      return () => {}
-    } } as never)
-    // The plugin is inert until cordis satisfies its inject list; calling
-    // apply directly without the mesh service must not crash but also must
-    // not register — mirroring the inject guard.
-    expect(() => {
-      const tools = ctx.get('tools') as { register(definition: unknown): () => void } | undefined
-      const mesh = ctx.get('a2aMesh')
-      if (tools === undefined || mesh === undefined) return
-      tools.register({})
-    }).not.toThrow()
-    expect(registered).toHaveLength(0)
-    void ctx.fiber.dispose()
+    await ctx.plugin(apply)
+    expect(registered.map(tool => tool.name)).toEqual(['a2a_peers', 'a2a_message', 'a2a_history'])
+    await ctx.fiber.dispose()
+    expect(disposer).toHaveBeenCalled()
   })
 })

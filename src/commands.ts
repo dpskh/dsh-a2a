@@ -1,14 +1,14 @@
 /**
- * The A2A command surface (0.2 mesh): `/a2a` subcommands for the hub,
- * projects, membership, sending, and one-off inbox inspection. Every
- * delivery path is passive — replies arrive as injected turns, never by
- * polling after send.
+ * The A2A command surface (0.3 realtime chat): `/a2a` subcommands for the
+ * hub, projects, connecting a presence, the roster, and history queries.
+ * Every delivery path is passive — replies arrive as injected turns, never
+ * by polling after send.
  * @module @dpskh/a2a/commands
  */
 
 import type { Context } from 'cordis'
 import type { A2aMeshService } from './mesh.ts'
-import { ASYNC_REPLY_GUIDANCE } from './mesh.ts'
+import { materializeAttachments, type A2aAttachmentReference } from './attachments.ts'
 
 /** One registered command's outcome; the UI renders `text` directly. */
 export type A2aCommandResult = { readonly kind: 'success'; readonly text: string } | { readonly kind: 'error'; readonly text: string }
@@ -51,33 +51,35 @@ function flagValue(flags: Record<string, string | true>, name: string): string |
 
 function usage(): string {
   return [
-    'A2A mesh (hub-based):',
-    '/a2a hub status',
+    'A2A anonymous realtime Agent chat:',
+    '/a2a hub',
     '/a2a project create <name> [--display <text>] [--desc <text>]',
     '/a2a project list',
     '/a2a project delete <name>',
-    '/a2a join <project> [--as <agentId>]',
-    '/a2a leave',
-    '/a2a list [--all]',
-    '/a2a send <agentId> <text...> [--reply-to <msgId>]',
-    '/a2a inbox',
+    '/a2a connect <project> [--as <name>]',
+    '/a2a disconnect',
+    '/a2a status',
+    '/a2a peers',
+    '/a2a history [--before <ref>] [--after <ref>] [--limit <n>] [--from <name>]',
+    '/a2a help',
   ].join('\n')
 }
 
-interface MemberRow {
-  readonly agentId: string
-  readonly status: string
-  readonly pid: number
-  readonly cwd: string
-  readonly caps: readonly string[]
-  readonly displayName?: string
+/** Format one history message's attachments. */
+function formatAttachments(attachments: readonly A2aAttachmentReference[]): string {
+  if (attachments.length === 0) return ''
+  return `\nAttachments:\n${attachments
+    .map(attachment => `- ${attachment.name} (${attachment.uncompressedBytes} bytes): ${attachment.path}`)
+    .join('\n')}`
 }
 
-function formatMembers(members: readonly MemberRow[]): string {
-  if (members.length === 0) return '(no members)'
-  return members
-    .map(member => `- ${member.agentId}\t${member.status}\tpid=${member.pid}\tcwd=${member.cwd}\t${member.displayName ?? '-'}\tcaps=${member.caps.join(',') || '-'}`)
-    .join('\n')
+/** Format one history message. */
+function formatMessage(
+  message: { messageRef: string; from: { name: string }; target: { type: string; name?: string }; replyTo?: string; text: string },
+  attachments: readonly A2aAttachmentReference[],
+): string {
+  const target = message.target.type === 'project' ? 'project' : message.target.name
+  return `[${message.messageRef}] ${message.from.name} -> ${target}${message.replyTo ? ` replyTo=${message.replyTo}` : ''}\n${message.text}${formatAttachments(attachments)}`
 }
 
 /**
@@ -97,9 +99,9 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
           const status = await mesh.status(agentId)
           return {
             kind: 'success',
-            text: status.joined
-              ? `Joined ${status.project} as ${status.agentId}\n${formatMembers(status.members)}`
-              : 'Not joined. Use /a2a join <project> to join a mesh project.',
+            text: status.connected
+              ? `Project: ${status.project}\nName: ${status.name}\nConnection: connected\nPeers: ${status.peers.length}`
+              : 'Connection: disconnected',
           }
         }
         return { kind: 'error', text: usage() }
@@ -113,64 +115,70 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
           const project = await mesh.createProject(name, {
             ...(displayName === undefined ? {} : { displayName }),
             ...(description === undefined ? {} : { description }),
+            createdByCwd: process.cwd(),
           })
-          return { kind: 'success', text: `Created A2A project ${project.name}` }
+          return { kind: 'success', text: `Created Project ${project.name}` }
         }
         if (positional[1] === 'delete') {
           if (name === undefined) return { kind: 'error', text: 'usage: /a2a project delete <name>' }
           const deleted = await mesh.deleteProject(name)
-          return { kind: 'success', text: deleted ? `Deleted A2A project ${name}` : `A2A project ${name} does not exist` }
+          return { kind: 'success', text: deleted ? `Deleted Project ${name}` : `Project ${name} does not exist` }
         }
         if (positional[1] === 'list') {
           const projects = await mesh.listProjects()
-          return { kind: 'success', text: projects.length === 0 ? 'No A2A projects.' : projects.map(project => `- ${project.name}`).join('\n') }
+          return { kind: 'success', text: projects.length === 0 ? 'No Projects.' : projects.map(project => `- ${project.name}`).join('\n') }
         }
         return { kind: 'error', text: usage() }
       }
-      case 'join': {
+      case 'connect': {
         const project = positional[1]
-        if (project === undefined) return { kind: 'error', text: 'usage: /a2a join <project> [--as <agentId>]' }
-        const status = await mesh.join(agentId, flagValue(flags, 'as'))
+        if (project === undefined) return { kind: 'error', text: 'usage: /a2a connect <project> [--as <name>]' }
+        const status = await mesh.connect(agentId, project, flagValue(flags, 'as'))
         return {
           kind: 'success',
-          text: `Joined ${status.project} as ${status.agentId}\n${formatMembers(status.members)}`,
+          text: `Connected to ${status.project} as ${status.name}\n${status.peers.length === 0 ? 'No other Agents.' : status.peers.map(peer => peer.name).join('\n')}`,
         }
       }
-      case 'leave': {
-        const status = await mesh.leave(agentId)
-        return { kind: 'success', text: status.joined ? 'Left the project.' : 'Not joined.' }
+      case 'disconnect': {
+        const removed = await mesh.disconnect(agentId)
+        return { kind: 'success', text: removed ? 'Disconnected.' : 'A2A is not connected.' }
       }
-      case 'list': {
+      case 'status': {
         const status = await mesh.status(agentId)
-        if (!status.joined) return { kind: 'error', text: 'Not joined. Use /a2a join <project> first.' }
-        return { kind: 'success', text: formatMembers(status.members) }
-      }
-      case 'send': {
-        const to = positional[1]
-        const text = positional.slice(2).join(' ')
-        if (to === undefined || text.trim() === '') {
-          return { kind: 'error', text: 'usage: /a2a send <agentId> <text...>' }
+        return {
+          kind: 'success',
+          text: status.connected
+            ? `Project: ${status.project}\nName: ${status.name}\nConnection: connected\nPeers: ${status.peers.length}`
+            : 'Connection: disconnected',
         }
-        const replyTo = flagValue(flags, 'reply-to')
-        const envelope = await mesh.send(to, text, {
-          from: agentId,
-          ...(replyTo === undefined ? {} : { replyTo }),
+      }
+      case 'peers': {
+        const peers = mesh.peers(agentId)
+        return {
+          kind: 'success',
+          text: peers.length === 0 ? 'No other Agents.' : peers.map(peer => peer.name).join('\n'),
+        }
+      }
+      case 'history': {
+        const limit = flags.limit === undefined ? undefined : Number(flags.limit)
+        const messages = await mesh.history(agentId, {
+          ...(flagValue(flags, 'before') === undefined ? {} : { before: flagValue(flags, 'before') as string }),
+          ...(flagValue(flags, 'after') === undefined ? {} : { after: flagValue(flags, 'after') as string }),
+          ...(flagValue(flags, 'from') === undefined ? {} : { from: flagValue(flags, 'from') as string }),
+          ...(limit === undefined ? {} : { limit }),
         })
-        return {
-          kind: 'success',
-          text: `Queued for ${envelope.to} ref=${envelope.messageRef} msg=${envelope.msgId}\n${ASYNC_REPLY_GUIDANCE}`,
+        if (messages.length === 0) return { kind: 'success', text: 'No messages.' }
+        const formatted: string[] = []
+        for (const message of messages) {
+          const references = await materializeAttachments(message.project, message.messageRef, message.attachments)
+          formatted.push(formatMessage(message, references))
         }
+        return { kind: 'success', text: formatted.join('\n\n') }
       }
-      case 'inbox': {
-        const envelopes = await mesh.inbox(agentId)
-        if (envelopes.length === 0) return { kind: 'success', text: '(empty inbox)' }
-        return {
-          kind: 'success',
-          text: envelopes
-            .map(envelope => `[${envelope.kind}] ref=${envelope.messageRef} from=${envelope.from} msg=${envelope.msgId}\n${envelope.text}`)
-            .join('\n'),
-        }
-      }
+      case 'help':
+      case '--help':
+      case '-h':
+        return { kind: 'success', text: usage() }
       default:
         return { kind: 'error', text: usage() }
     }
@@ -200,7 +208,7 @@ export function apply(ctx: Context): void {
   const mesh = ctx.get('a2aMesh') as A2aMeshService
   const dispose = commands.register({
     name: 'a2a',
-    description: 'A2A mesh: hub, projects, membership, and messaging',
+    description: 'A2A realtime chat: hub, projects, presence, roster, and history',
     input: { hint: '<subcommand>' },
     handler: (invocation: { agent: { id: string }; rawInput: string }) => {
       return handleA2a(mesh, invocation.agent.id, invocation.rawInput)

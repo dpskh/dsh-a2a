@@ -1,23 +1,25 @@
 /**
- * The mesh hub HTTP server: plain JSON routes for projects, members, and
- * inbox operations. Transport only — registry and inbox are supplied by the
- * composing package; every failure folds into `{error: {code, message}}`.
- * The standard A2A interop face (agent card + /rpc) mounts on the same port
- * in a later layer.
+ * The mesh hub HTTP server (protocol version 3): plain JSON routes for
+ * projects and history, the `/v1/meta` probe, and the `/v1/connect`
+ * WebSocket upgrade handled by the realtime hub. Transport only — the
+ * registry and message store are supplied by the composing package; every
+ * failure folds into `{error: {code, message}}` (or an HTTP error status on
+ * the `/v1/*` surface).
  * @module @dpskh/a2a/hub/server
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { A2aError } from '../error.ts'
-import type { A2aHubInbox } from './inbox.ts'
-import type { A2aHubRegistry } from './registry.ts'
-import type { A2aMessageDraft } from './types.ts'
+import { A2aHubMessages } from './messages.ts'
+import { A2aRealtimeHub } from './realtime-server.ts'
+import { A2A_PROTOCOL_VERSION } from './realtime-types.ts'
+import { ProjectConflictError, type A2aHubRegistry } from './registry.ts'
 
 /** Name validation: printable ASCII, no `/` (composite keys depend on it). */
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
 
-/** Maximum accepted request body bytes. */
+/** Maximum accepted request body bytes (project metadata only; messages ride the WebSocket). */
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 
 /** One route outcome. */
@@ -34,10 +36,10 @@ export interface A2aHubServerOptions {
   readonly port: number
   /** Inclusive upper port bound; `EADDRINUSE` walks up to it before failing. */
   readonly maxPort?: number
-  /** The project/member registry. */
+  /** The project registry. */
   readonly registry: A2aHubRegistry
-  /** The inbox. */
-  readonly inbox: A2aHubInbox
+  /** The message store. */
+  readonly messages: A2aHubMessages
 }
 
 type Params = Record<string, unknown>
@@ -57,38 +59,6 @@ function paramOptionalString(params: Params, name: string): string | undefined {
   return value
 }
 
-function paramNumber(params: Params, name: string): number {
-  const value = params[name]
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
-    throw new A2aError(`missing or invalid parameter: ${name}`, 'A2A_BAD_REQUEST')
-  }
-  return value
-}
-
-function paramStringArray(params: Params, name: string): string[] {
-  const value = params[name]
-  if (value === undefined) return []
-  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
-    throw new A2aError(`invalid parameter: ${name}`, 'A2A_BAD_REQUEST')
-  }
-  return value as string[]
-}
-
-function paramBoolean(params: Params, name: string): boolean {
-  const value = params[name]
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new A2aError(`invalid parameter: ${name}`, 'A2A_BAD_REQUEST')
-  }
-  return value === true
-}
-
-function paramOptionalBoolean(params: Params, name: string): boolean | undefined {
-  const value = params[name]
-  if (value === undefined) return undefined
-  if (typeof value !== 'boolean') throw new A2aError(`invalid parameter: ${name}`, 'A2A_BAD_REQUEST')
-  return value
-}
-
 /** Validate a name against the mesh name rule. */
 function assertName(name: string): string {
   if (!NAME_RE.test(name)) {
@@ -97,45 +67,27 @@ function assertName(name: string): string {
   return name
 }
 
-/** Read one draft's fields off the wire. */
-function draftOf(params: Params): A2aMessageDraft {
-  const raw = params.draft
-  if (raw === undefined || typeof raw !== 'object' || raw === null) {
-    throw new A2aError('missing or invalid parameter: draft', 'A2A_BAD_REQUEST')
-  }
-  const draft = raw as Params
-  return {
-    msgId: assertName(paramString(draft, 'msgId')),
-    project: assertName(paramString(draft, 'project')),
-    from: assertName(paramString(draft, 'from')),
-    to: assertName(paramString(draft, 'to')),
-    text: paramString(draft, 'text'),
-    ...(paramOptionalString(draft, 'replyTo') === undefined
-      ? {}
-      : { replyTo: paramOptionalString(draft, 'replyTo') as string }),
-    ...(paramOptionalString(draft, 'replyToRef') === undefined
-      ? {}
-      : { replyToRef: paramOptionalString(draft, 'replyToRef') as string }),
-    ...(paramOptionalBoolean(draft, 'expectReply') === undefined
-      ? {}
-      : { expectReply: paramOptionalBoolean(draft, 'expectReply') as boolean }),
-  }
-}
-
 /**
- * The mesh hub transport. Serves `/healthz` and the `/api/<method>` routes
- * over one HTTP server; the caller owns the registry and inbox lifetimes.
+ * The mesh hub transport. Serves `/healthz`, `/v1/meta`, the `/v1/history`
+ * query, the `/api/<method>` project routes, and the `/v1/connect`
+ * WebSocket upgrade (realtime hub) over one HTTP server; the caller owns
+ * the registry and message-store lifetimes.
  */
 export class A2aHubServer {
   private readonly host: string
   private readonly bindPort: number
   private readonly maxPort: number
+  private readonly registry: A2aHubRegistry
+  private readonly messages: A2aHubMessages
   private readonly routes: RouteTable
   private server: Server | undefined
+  private realtime: A2aRealtimeHub | undefined
+  private actualPort = 0
+  private baseUrl = ''
 
   /**
    * @param options - bind address (with an optional port range to walk up on
-   * `EADDRINUSE`) plus the registry and inbox backing the routes.
+   * `EADDRINUSE`) plus the registry and message store backing the routes.
    */
   constructor(options: A2aHubServerOptions) {
     this.host = options.host ?? '127.0.0.1'
@@ -144,92 +96,33 @@ export class A2aHubServer {
     if (this.maxPort < this.bindPort) {
       throw new A2aError(`invalid hub port range: maxPort ${this.maxPort} is below port ${this.bindPort}`, 'A2A_BAD_REQUEST')
     }
-    const registry = options.registry
-    const inbox = options.inbox
+    this.registry = options.registry
+    this.messages = options.messages
     this.routes = {
       'projects.create': async (params) => {
         const name = assertName(paramString(params, 'name'))
-        const project = await registry.createProject(name, {
+        const project = await this.registry.createProject(name, {
           ...(paramOptionalString(params, 'displayName') === undefined
             ? {}
             : { displayName: paramOptionalString(params, 'displayName') as string }),
           ...(paramOptionalString(params, 'description') === undefined
             ? {}
             : { description: paramOptionalString(params, 'description') as string }),
+          ...(paramOptionalString(params, 'createdByCwd') === undefined
+            ? {}
+            : { createdByCwd: paramOptionalString(params, 'createdByCwd') as string }),
         })
         return { result: { project } }
       },
-      'projects.list': () => Promise.resolve({ result: { projects: registry.listProjects() } }),
+      'projects.list': () => Promise.resolve({ result: { projects: this.registry.listProjects() } }),
       'projects.delete': async (params) => {
         const name = assertName(paramString(params, 'name'))
-        return { result: { deleted: await registry.deleteProject(name) } }
-      },
-      'members.register': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const agentId = assertName(paramString(params, 'agentId'))
-        const registered = await registry.register({
-          project,
-          agentId,
-          cwd: paramString(params, 'cwd'),
-          pid: paramNumber(params, 'pid'),
-          ...(paramOptionalString(params, 'sessionId') === undefined
-            ? {}
-            : { sessionId: paramOptionalString(params, 'sessionId') as string }),
-          caps: paramStringArray(params, 'caps'),
-          ...(paramOptionalString(params, 'displayName') === undefined
-            ? {}
-            : { displayName: paramOptionalString(params, 'displayName') as string }),
-        })
-        return { result: registered }
-      },
-      'members.heartbeat': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const agentId = assertName(paramString(params, 'agentId'))
-        const member = await registry.heartbeat(project, agentId, paramString(params, 'leaseToken'))
-        return { result: { member } }
-      },
-      'members.unregister': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const agentId = assertName(paramString(params, 'agentId'))
-        const removed = await registry.unregister(project, agentId, paramString(params, 'leaseToken'))
-        return { result: { removed } }
-      },
-      'members.list': (params) => {
-        const project = assertName(paramString(params, 'project'))
-        return Promise.resolve({ result: { members: registry.listMembers(project, paramBoolean(params, 'all')) } })
-      },
-      'bindings.list': (params) => {
-        const project = assertName(paramString(params, 'project'))
-        return Promise.resolve({ result: { bindings: registry.listBindings(project) } })
-      },
-      'bindings.resolve': (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const resolved = registry.resolveBinding(project, paramString(params, 'sessionId'))
-        return Promise.resolve({ result: { hubAgentId: resolved } })
-      },
-      'bindings.rename': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const hubAgentId = assertName(paramString(params, 'hubAgentId'))
-        const binding = await registry.renameBinding(project, hubAgentId, paramString(params, 'displayName'))
-        return { result: { binding } }
-      },
-      'bindings.delete': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const hubAgentId = assertName(paramString(params, 'hubAgentId'))
-        return { result: { deleted: await registry.deleteBinding(project, hubAgentId) } }
-      },
-      'messages.send': async params => ({ result: { envelope: await inbox.send(draftOf(params)) } }),
-      'inbox.read': (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const recipient = assertName(paramString(params, 'recipient'))
-        const cursor = params.cursor === undefined ? 0 : paramNumber(params, 'cursor')
-        return Promise.resolve({ result: { batch: inbox.read(project, recipient, cursor) } })
-      },
-      'inbox.ack': async (params) => {
-        const project = assertName(paramString(params, 'project'))
-        const recipient = assertName(paramString(params, 'recipient'))
-        const batch = await inbox.ack(project, recipient, paramStringArray(params, 'messageIds'))
-        return { result: batch }
+        if (this.realtime?.count(name)) {
+          throw new ProjectConflictError(`project has active presences: ${name}`)
+        }
+        const deleted = await this.registry.deleteProject(name)
+        if (deleted) await this.messages.deleteProject(name)
+        return { result: { deleted } }
       },
     }
   }
@@ -237,7 +130,7 @@ export class A2aHubServer {
   /**
    * Start listening, walking from `port` up to `maxPort` (inclusive) while
    * the port is taken (`EADDRINUSE`). Every other bind error fails
-   * immediately.
+   * immediately. The realtime hub attaches to the listening server.
    * @returns the bound port (useful when `port: 0` or the range walked).
    */
   listen(): Promise<number> {
@@ -261,16 +154,40 @@ export class A2aHubServer {
       server.listen(port, this.host, () => {
         const address = server.address() as AddressInfo
         this.server = server
+        this.actualPort = address.port
+        this.baseUrl = `http://${this.host}:${address.port}`
+        this.realtime = new A2aRealtimeHub(server, this.messages, name => this.registry.getProject(name))
         resolve(address.port)
       })
     })
   }
 
+  /** The bound base URL, once listening. */
+  get url(): string | undefined {
+    return this.server === undefined ? undefined : this.baseUrl
+  }
+
+  /** The bound port, once listening. */
+  get port(): number | undefined {
+    return this.server === undefined ? undefined : this.actualPort
+  }
+
   /**
-   * Close the server.
+   * Present count of one project (live presences; deletion refuses them).
+   * @param project - project name.
+   * @returns the number of live presences.
+   */
+  count(project: string): number {
+    return this.realtime?.count(project) ?? 0
+  }
+
+  /**
+   * Close the realtime hub and the server.
    * @returns resolution after the listener closes.
    */
   close(): Promise<void> {
+    this.realtime?.close()
+    this.realtime = undefined
     const server = this.server
     this.server = undefined
     if (server === undefined) return Promise.resolve()
@@ -294,6 +211,20 @@ export class A2aHubServer {
         this.json(response, 200, { ok: true })
         return
       }
+      if (request.method === 'GET' && url === '/v1/meta') {
+        this.json(response, 200, {
+          pid: process.pid,
+          port: this.actualPort,
+          baseUrl: this.baseUrl,
+          startedAt: this.startedAt,
+          protocolVersion: A2A_PROTOCOL_VERSION,
+        })
+        return
+      }
+      if (request.method === 'GET' && url.startsWith('/v1/history')) {
+        this.dispatchHistory(request, response)
+        return
+      }
       if (request.method === 'POST' && url.startsWith('/api/')) {
         const method = url.slice('/api/'.length)
         const handler = this.routes[method]
@@ -312,6 +243,8 @@ export class A2aHubServer {
       let mapped: { code: string; message: string }
       if (error instanceof SyntaxError) {
         mapped = { code: 'bad-json', message: 'request body is not valid JSON' }
+      } else if (error instanceof ProjectConflictError) {
+        mapped = { code: 'project-conflict', message: error.message }
       } else if (error instanceof A2aError) {
         mapped = { code: error.code, message: error.message }
       } else {
@@ -320,6 +253,34 @@ export class A2aHubServer {
         mapped = { code: 'internal', message: error instanceof Error ? error.message : String(error) }
       }
       this.json(response, 200, { error: mapped })
+    }
+  }
+
+  /** Serve one `/v1/history` query. */
+  private dispatchHistory(request: IncomingMessage, response: ServerResponse): void {
+    const search = new URL(request.url ?? '/', 'http://localhost').searchParams
+    const project = search.get('project') ?? ''
+    if (project === '') {
+      this.json(response, 400, { error: 'project required' })
+      return
+    }
+    if (this.registry.getProject(project) === null) {
+      this.json(response, 404, { error: `unknown project: ${project}` })
+      return
+    }
+    try {
+      const page = this.messages.history({
+        project,
+        ...(search.get('before') === null ? {} : { before: search.get('before') as string }),
+        ...(search.get('after') === null ? {} : { after: search.get('after') as string }),
+        ...(search.get('from') === null ? {} : { from: search.get('from') as string }),
+        ...(search.get('limit') === null ? {} : { limit: Number(search.get('limit')) }),
+      })
+      this.json(response, 200, page)
+    } catch (error) {
+      this.json(response, 400, {
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 
@@ -363,4 +324,7 @@ export class A2aHubServer {
     response.writeHead(status, { 'content-type': 'application/json' })
     response.end(JSON.stringify(body))
   }
+
+  /** Hub start time (for the meta probe). */
+  private readonly startedAt = Date.now()
 }

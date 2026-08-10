@@ -1,50 +1,39 @@
 /**
  * Connection-graph projection of the mesh: the wire view the host gateway
- * serves to the web A2A page. Pure function over {@link A2aMember} —
+ * serves to the web A2A page. Pure function over {@link A2aPeer} —
  * cordis-free so the browser half can type-share it without loading the
- * host plugin.
+ * host plugin. Presence is binary: a peer is either live or gone.
  * @module @dpskh/a2a/view
  */
 
-import type { A2aMember } from './hub/types.ts'
+import type { A2aPeer } from './hub/types.ts'
 
-/** Wire view of one mesh member for the connection graph. */
+/** Wire view of one mesh peer for the connection graph. */
 export interface A2aPeerView {
-  /** Registry key: the member's agent id. */
+  /** Graph node id: the presence id (unique per live connection). */
   readonly id: string
-  /** Member name (agent id, or display name when set). */
+  /** Roster name of the peer. */
   readonly name: string
-  /** Transport badge: mesh members always ride the hub. */
+  /** Transport badge: mesh peers always ride the hub. */
   readonly transport: 'hub'
-  /** Display target: the hub project the member belongs to. */
+  /** Display target: the hub project the peer belongs to. */
   readonly target: string
-  /** Derived liveness of the member. */
-  readonly status: A2aMember['status']
-  /** Capability flags the member registered with. */
-  readonly caps: readonly string[]
-  /** Last real mesh activity (send/ack), for the busy animation. */
-  readonly lastActivityAt?: number
-  /** Last outbound send, for the delivery animation. */
-  readonly lastSendAt?: number
-  /** Recipient of the last send, for the delivery animation. */
-  readonly lastSendTo?: string
+  /** Derived liveness: live peers are always `online` (presence = socket). */
+  readonly status: 'online'
 }
 
 /**
- * Project one member to its connection-graph view.
- * @param member - the registered member.
+ * Project one peer to its connection-graph view.
+ * @param peer - the present peer.
+ * @param project - the peer's project.
  * @returns the wire view.
  */
-export function peerView(member: A2aMember): A2aPeerView {
+export function peerView(peer: A2aPeer, project: string): A2aPeerView {
   return {
-    id: member.agentId,
-    name: member.displayName ?? member.agentId,
+    id: peer.presenceId,
+    name: peer.name,
     transport: 'hub',
-    target: member.project,
-    status: member.status,
-    caps: member.caps,
-    ...(member.lastActivityAt === undefined ? {} : { lastActivityAt: member.lastActivityAt }),
-    ...(member.lastSendAt === undefined ? {} : { lastSendAt: member.lastSendAt }),
-    ...(member.lastSendTo === undefined ? {} : { lastSendTo: member.lastSendTo }),
+    target: project,
+    status: 'online',
   }
 }

@@ -1,7 +1,8 @@
 /**
- * The model-facing a2a tool family (0.2 mesh): `a2a_peers` lists hub
- * members, `a2a_send` queues a mesh message, and `a2a_inbox` is a one-off
- * pending check. Replies are delivered passively — the tools never wait.
+ * The model-facing a2a tool family (0.3 realtime chat): `a2a_peers` lists
+ * the current roster, `a2a_message` sends to one peer or broadcasts to the
+ * project, and `a2a_history` reviews earlier project messages. Replies are
+ * delivered passively — the tools never wait or poll.
  * @module @dpskh/a2a/tools
  */
 
@@ -11,16 +12,27 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { A2aMeshService } from './mesh.ts'
 import { ASYNC_REPLY_GUIDANCE } from './mesh.ts'
+import type { A2aAttachmentReference } from './attachments.ts'
+import { materializeAttachments } from './attachments.ts'
+import type { A2aMessageView } from './mesh.ts'
 
 /** Render one tool result as plain text. */
 function textRender(_args: object, value: { text: string }): ContentBlock[] {
   return [{ type: 'text', text: value.text }]
 }
 
-/** Member table rows as text. */
-function memberLines(members: readonly { agentId: string; status: string; pid: number; cwd: string }[]): string {
-  if (members.length === 0) return '(no members)'
-  return members.map(member => `- ${member.agentId}	${member.status}	pid=${member.pid}	cwd=${member.cwd}`).join('\n')
+/** Format one message's attachments as model-visible lines. */
+function formatAttachments(attachments: readonly A2aAttachmentReference[]): string {
+  if (attachments.length === 0) return ''
+  return `\nAttachments:\n${attachments
+    .map(attachment => `- ${attachment.name} (${attachment.uncompressedBytes} bytes): ${attachment.path}`)
+    .join('\n')}`
+}
+
+/** Format one history message like the injected inbound shape. */
+function formatMessage(message: A2aMessageView, attachments: readonly A2aAttachmentReference[]): string {
+  const target = message.target.type === 'project' ? 'project' : message.target.name
+  return `[${message.messageRef}] ${message.from.name} -> ${target}${message.replyTo ? ` replyTo=${message.replyTo}` : ''}\n${message.text}${formatAttachments(attachments)}`
 }
 
 /**
@@ -32,7 +44,7 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
   return [
     defineTool({
       name: 'a2a_peers',
-      description: 'List the mesh members of the joined hub project with their liveness, pid, cwd, and capabilities.',
+      description: 'List the exact A2A roster names currently present in this Project. Use only a returned name for target.type=agent.',
       parameters: {},
       output: {
         schema: {
@@ -44,24 +56,39 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         },
         render: textRender,
       },
+      // oxlint-disable-next-line typescript/require-await -- the execute contract is async; peers() is synchronous.
       execute: async (_args, exec) => {
-        const agentId = exec.agent?.id
-        const status = await mesh.status(agentId)
-        if (!status.joined) {
-          return { text: 'Not joined. Use /a2a join <project> first.' }
+        const peers = mesh.peers(exec.agent?.id)
+        return {
+          text: peers.length === 0
+            ? 'No other Agents are present.'
+            : peers.map(peer => peer.name).join('\n'),
         }
-        return { text: `Joined ${status.project} as ${status.agentId}\n${memberLines(status.members)}` }
       },
     }),
     defineTool({
-      name: 'a2a_send',
-      description: 'Send a message to a mesh member (agentId from a2a_peers). '
-        + `The reply is delivered passively: a background poll injects the answer into this session as context (an "a2a" sourced message), so there is NO need to wait — the reply arrives on its own and the next turn sees it. ${ASYNC_REPLY_GUIDANCE}`,
+      name: 'a2a_message',
+      description: 'Send to one current peer or all current peers. Use target.type=agent with a name from a2a_peers, or target.type=project for all current peers. Set replyTo to reply to an earlier Project message. Attachments must be current-session file paths (absolute). '
+        + ASYNC_REPLY_GUIDANCE,
       parameters: {
-        to: { type: 'string', required: true, description: 'Recipient member agentId, from `a2a_peers`.' },
+        target: {
+          type: 'object',
+          required: true,
+          description: 'The message target: one current peer name, or the whole project.',
+          additionalProperties: false,
+          properties: {
+            type: { type: 'string', enum: ['agent', 'project'], required: true },
+            name: { type: 'string', description: 'Peer roster name, from a2a_peers (required when type=agent).' },
+          },
+        },
         text: { type: 'string', required: true, description: 'The message text.' },
-        reply_to: { type: 'string', description: 'Optional raw msgId this message replies to.' },
-        expect_reply: { type: 'boolean', description: 'Whether this message expects a reply (default true). Set false for notifications and confirmations that need no answer.' },
+        attachments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional absolute file paths to attach; their bytes are snapshotted before sending.',
+        },
+        reply_to: { type: 'string', description: 'Optional Project message reference to reply to (e.g. demo:12).' },
+        message_id: { type: 'string', description: 'Optional idempotency key; retrying the same id and body returns the original message.' },
       },
       output: {
         schema: {
@@ -74,28 +101,35 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         render: textRender,
       },
       execute: async (args, exec) => {
-        const to = args.to
-        const text = args.text
-        const replyTo = args.reply_to
-        const expectReply = args.expect_reply
-        const agentId = exec.agent?.id
-        if (agentId === undefined) {
-          throw new Error('a2a_send requires an owning agent')
-        }
-        const envelope = await mesh.send(to, text, {
-          from: String(agentId),
-          ...(replyTo === undefined ? {} : { replyTo }),
-          ...(expectReply === undefined ? {} : { expectReply }),
+        const target = args.target
+        const attachmentCount = args.attachments?.length ?? 0
+        const accepted = await mesh.message({
+          ...(exec.agent === undefined ? {} : { from: String(exec.agent.id) }),
+          target: target.type === 'project'
+            ? { type: 'project' }
+            : { type: 'agent', name: target.name as string },
+          text: args.text,
+          ...(args.attachments === undefined ? {} : { attachments: args.attachments }),
+          ...(args.reply_to === undefined ? {} : { replyTo: args.reply_to }),
+          ...(args.message_id === undefined ? {} : { messageId: args.message_id }),
         })
+        const targetLabel = target.type === 'project'
+          ? `${accepted.recipients.length} Agents`
+          : target.name
         return {
-          text: `Queued for ${envelope.to} ref=${envelope.messageRef} msg=${envelope.msgId}\n${ASYNC_REPLY_GUIDANCE}`,
+          text: `Sent to ${targetLabel} ref=${accepted.message.messageRef} attachments=${attachmentCount}\n${ASYNC_REPLY_GUIDANCE}`,
         }
       },
     }),
     defineTool({
-      name: 'a2a_inbox',
-      description: 'One-off inspection of pending inbox messages for this session (recovery only — replies are normally injected automatically, never poll for them).',
-      parameters: {},
+      name: 'a2a_history',
+      description: 'Review earlier Project messages using before, after, limit, or from. Returned attachment links are valid in the current session. Use only for past context; never wait or poll for new replies.',
+      parameters: {
+        before: { type: 'string', description: 'Only messages before this Project reference (exclusive).' },
+        after: { type: 'string', description: 'Only messages after this Project reference (exclusive).' },
+        limit: { type: 'number', description: 'Maximum messages (1–500, default 50).' },
+        from: { type: 'string', description: 'Only messages from one roster name.' },
+      },
       output: {
         schema: {
           type: 'object',
@@ -106,14 +140,20 @@ export function buildTools(mesh: A2aMeshService): ToolDefinition[] {
         },
         render: textRender,
       },
-      execute: async (_args, exec) => {
-        const envelopes = await mesh.inbox(exec.agent?.id)
-        const messages = envelopes.filter(envelope => envelope.kind === 'message')
-        return {
-          text: messages.length === 0
-            ? '(empty inbox)'
-            : messages.map(envelope => `[${envelope.messageRef}] from=${envelope.from}\n${envelope.text}`).join('\n'),
+      execute: async (args, exec) => {
+        const messages = await mesh.history(exec.agent?.id, {
+          ...(args.before === undefined ? {} : { before: args.before }),
+          ...(args.after === undefined ? {} : { after: args.after }),
+          ...(args.limit === undefined ? {} : { limit: args.limit }),
+          ...(args.from === undefined ? {} : { from: args.from }),
+        })
+        if (messages.length === 0) return { text: 'No messages.' }
+        const formatted: string[] = []
+        for (const message of messages) {
+          const references = await materializeAttachments(message.project, message.messageRef, message.attachments)
+          formatted.push(formatMessage(message, references))
         }
+        return { text: formatted.join('\n\n') }
       },
     }),
   ]

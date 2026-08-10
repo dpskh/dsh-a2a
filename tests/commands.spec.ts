@@ -1,5 +1,5 @@
 /**
- * /a2a command surface: subcommand parsing and outcomes over a stub mesh.
+ * `/a2a` command surface over a stub mesh.
  */
 
 // oxlint-disable typescript/unbound-method -- stub recorders are bound vi.fn arrows
@@ -8,153 +8,115 @@ import { describe, expect, it, vi } from 'vitest'
 import { handleA2a } from '../src/commands.ts'
 import type { A2aMeshService } from '../src/mesh.ts'
 
-/** Stub mesh service recording calls. */
-function stubMesh(overrides: Record<string, unknown> = {}): A2aMeshService {
+function stubMesh(overrides: Partial<A2aMeshService> = {}): A2aMeshService {
   return {
-    join: vi.fn(async () => ({ joined: true, project: 'mesh', agentId: 'a', members: [], projects: [] })),
-    leave: vi.fn(async () => ({ joined: false, members: [], projects: [] })),
-    status: vi.fn(async () => ({ joined: true, project: 'mesh', agentId: 'a', members: [], projects: [] })),
-    send: vi.fn(async (to: string, text: string) => ({
-      msgId: 'm1', kind: 'message', project: 'mesh', from: 'a', to, text,
-      createdAt: 0, serverSequence: 1, messageRef: `${to}:1`,
+    status: vi.fn(async () => ({
+      connected: true, project: 'mesh', name: 'a', presenceId: 'p-a',
+      peers: [{ name: 'b', presenceId: 'p-b' }],
+      projects: [],
     })),
-    inbox: vi.fn(async () => []),
+    peers: vi.fn(() => [{ name: 'b', presenceId: 'p-b' }]),
+    connect: vi.fn(async (agentId: string, project: string, name?: string) => ({
+      connected: true, project, name: name ?? agentId, presenceId: 'p-new',
+      peers: [], projects: [],
+    })),
+    disconnect: vi.fn(async () => true),
+    message: vi.fn(async () => ({
+      message: {
+        messageId: 'm1', messageRef: 'mesh:1', project: 'mesh', sequence: 1,
+        from: { name: 'a', presenceId: 'p-a' }, target: { type: 'agent', name: 'b' },
+        text: 'hi', attachments: [], createdAt: 0,
+      },
+      recipients: ['b'],
+    })),
+    history: vi.fn(async () => []),
     createProject: vi.fn(async (name: string) => ({ name, createdAt: 0 })),
+    listProjects: vi.fn(async () => [{ name: 'mesh', createdAt: 0 }]),
     deleteProject: vi.fn(async () => true),
-    listProjects: vi.fn(async () => []),
     ...overrides,
   } as unknown as A2aMeshService
 }
 
+const AGENT = 'session-a'
 
-describe('handleA2a', () => {
-  it('reports hub status and usage for unknown subcommands', async () => {
-    const mesh = stubMesh()
-    expect((await handleA2a(mesh, 'a', 'hub status')).text).toContain('Joined mesh')
-    const usage = await handleA2a(mesh, 'a', 'nope')
-    expect(usage.kind).toBe('error')
-    expect(usage.text).toContain('/a2a join')
+describe('/a2a command surface', () => {
+  it('shows hub status', async () => {
+    const outcome = await handleA2a(stubMesh(), AGENT, 'hub status')
+    expect(outcome.kind).toBe('success')
+    expect(outcome.text).toContain('Project: mesh')
+    expect(outcome.text).toContain('Name: a')
+    expect(outcome.text).toContain('Peers: 1')
   })
 
   it('creates, lists, and deletes projects', async () => {
     const mesh = stubMesh()
-    expect((await handleA2a(mesh, 'a', 'project create demo --display Demo')).text).toContain('Created A2A project demo')
-    expect(mesh.createProject).toHaveBeenCalledWith('demo', { displayName: 'Demo' })
-    expect((await handleA2a(mesh, 'a', 'project list')).kind).toBe('success')
-    expect((await handleA2a(mesh, 'a', 'project delete demo')).text).toContain('Deleted')
-  })
-
-  it('joins with an explicit agent id and leaves', async () => {
-    const mesh = stubMesh()
-    const joined = await handleA2a(mesh, 'session-1', 'join mesh --as worker')
-    expect(joined.text).toContain('Joined mesh')
-    expect(mesh.join).toHaveBeenCalledWith('session-1', 'worker')
-    expect((await handleA2a(mesh, 'session-1', 'join mesh')).kind).toBe('success')
-    expect(mesh.join).toHaveBeenLastCalledWith('session-1', undefined)
-    expect((await handleA2a(mesh, 'session-1', 'leave')).kind).toBe('success')
-  })
-
-  it('queues sends with the passive guidance', async () => {
-    const mesh = stubMesh()
-    const result = await handleA2a(mesh, 'a', 'send b hello there')
-    expect(result.kind).toBe('success')
-    expect(result.text).toContain('Queued for b ref=b:1')
-    expect(result.text).toContain('injected automatically')
-    expect(mesh.send).toHaveBeenCalledWith('b', 'hello there', { from: 'a' })
-  })
-
-  it('covers flag styles and usage errors', async () => {
-    const mesh = stubMesh()
-    // --flag=value, --flag value, and boolean flags parse.
-    expect((await handleA2a(mesh, 'a', 'project create demo --display=Eq --desc spaced')).kind).toBe('success')
-    expect(mesh.createProject).toHaveBeenLastCalledWith('demo', { displayName: 'Eq', description: 'spaced' })
-    expect((await handleA2a(mesh, 'a', 'project create bare')).kind).toBe('success')
-    expect(mesh.createProject).toHaveBeenLastCalledWith('bare', {})
-    expect((await handleA2a(mesh, 'a', 'project create')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'project delete')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'project nope')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'hub')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'join')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'send')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', 'send b')).kind).toBe('error')
-    expect((await handleA2a(mesh, 'a', '')).kind).toBe('error')
-  })
-
-  it('lists members, shows project rows, and renders inbox content', async () => {
-    const mesh = stubMesh({
-      listProjects: vi.fn(async () => [{ name: 'demo', createdAt: 0 }, { name: 'zeta', createdAt: 0 }]),
-      inbox: vi.fn(async () => [
-        {
-          msgId: 'm1', kind: 'message', project: 'mesh', from: 'b', to: 'a', text: 'hi',
-          createdAt: 0, serverSequence: 1, messageRef: 'a:1',
-        },
-        {
-          msgId: 'r1', kind: 'delivery_receipt', project: 'mesh', from: 'b', to: 'a', text: 'Delivered',
-          createdAt: 0, serverSequence: 2, messageRef: 'a:2', receiptFor: 'm0', deliveredAt: 0,
-        },
-      ]),
-      status: vi.fn(async () => ({
-        joined: true, project: 'mesh', agentId: 'a',
-        members: [
-          { agentId: 'b', project: 'mesh', cwd: '/w', pid: 2, caps: ['shell'], joinedAt: 0, lastSeenAt: 0, status: 'online', displayName: 'B' },
-        ],
-        projects: [],
-      })),
+    expect(await handleA2a(mesh, AGENT, 'project create billing')).toEqual({
+      kind: 'success',
+      text: 'Created Project billing',
     })
-    const list = await handleA2a(mesh, 'a', 'list')
-    expect(list.text).toContain('- b\tonline\tpid=2')
-    const projects = await handleA2a(mesh, 'a', 'project list')
-    expect(projects.text).toContain('- demo')
-    expect(projects.text).toContain('- zeta')
-    const inbox = await handleA2a(mesh, 'a', 'inbox')
-    expect(inbox.text).toContain('ref=a:1 from=b')
-    expect(inbox.text).toContain('hi')
-    expect(inbox.text).toContain('[delivery_receipt]')
-    const empty = await handleA2a(stubMesh(), 'a', 'inbox')
-    expect(empty.text).toContain('(empty inbox)')
-  })
-
-  it('covers not-joined and boolean-flag paths', async () => {
-    const notJoined = stubMesh({
-      status: vi.fn(async () => ({ joined: false, members: [], projects: [] })),
-      leave: vi.fn(async () => ({ joined: true, project: 'mesh', agentId: 'a', members: [], projects: [] })),
-      deleteProject: vi.fn(async () => false),
+    expect(mesh.createProject).toHaveBeenCalledWith('billing', expect.objectContaining({}))
+    expect(await handleA2a(mesh, AGENT, 'project list')).toEqual({
+      kind: 'success',
+      text: '- mesh',
     })
-    expect((await handleA2a(notJoined, 'a', 'hub status')).text).toContain('Not joined')
-    expect((await handleA2a(notJoined, 'a', 'list')).kind).toBe('error')
-    expect((await handleA2a(notJoined, 'a', 'leave')).text).toBe('Left the project.')
-    expect((await handleA2a(notJoined, 'a', 'project delete demo')).text).toContain('does not exist')
-    // Boolean flags parse and leave flags unset.
-    expect((await handleA2a(notJoined, 'a', 'join mesh --all')).kind).toBe('success')
-    expect(notJoined.join).toHaveBeenLastCalledWith('a', undefined)
+    expect(await handleA2a(mesh, AGENT, 'project delete mesh')).toEqual({
+      kind: 'success',
+      text: 'Deleted Project mesh',
+    })
+    const missing = stubMesh({ deleteProject: vi.fn(async () => false) })
+    expect(await handleA2a(missing, AGENT, 'project delete nope')).toEqual({
+      kind: 'success',
+      text: 'Project nope does not exist',
+    })
   })
 
-  it('sends with a reply reference and surfaces non-Error throws', async () => {
+  it('connects and disconnects a presence', async () => {
     const mesh = stubMesh()
-    const replied = await handleA2a(mesh, 'a', 'send b hi --reply-to m0')
-    expect(replied.kind).toBe('success')
-    expect(mesh.send).toHaveBeenLastCalledWith('b', 'hi', { from: 'a', replyTo: 'm0' })
-    const throwing = stubMesh({ send: vi.fn(async () => { throw 'boom' }) })
-    expect((await handleA2a(throwing, 'a', 'send b hi')).text).toBe('boom')
-  })
-
-  it('formats members without display names or caps', async () => {
-    const mesh = stubMesh({
-      status: vi.fn(async () => ({
-        joined: true, project: 'mesh', agentId: 'a',
-        members: [{ agentId: 'plain', project: 'mesh', cwd: '/w', pid: 3, caps: [], joinedAt: 0, lastSeenAt: 0, status: 'online' }],
-        projects: [],
-      })),
+    expect(await handleA2a(mesh, AGENT, 'connect demo --as api')).toEqual({
+      kind: 'success',
+      text: 'Connected to demo as api\nNo other Agents.',
     })
-    const list = await handleA2a(mesh, 'a', 'list')
-    expect(list.text).toContain('- plain\tonline')
-    expect(list.text).toContain('caps=-')
+    expect(mesh.connect).toHaveBeenCalledWith('session-a', 'demo', 'api')
+    expect(await handleA2a(mesh, AGENT, 'disconnect')).toEqual({
+      kind: 'success',
+      text: 'Disconnected.',
+    })
+    const notConnected = stubMesh({ disconnect: vi.fn(async () => false) })
+    expect(await handleA2a(notConnected, AGENT, 'disconnect')).toEqual({
+      kind: 'success',
+      text: 'A2A is not connected.',
+    })
   })
 
-  it('surfaces mesh failures as command errors', async () => {
-    const mesh = stubMesh({ send: vi.fn(async () => { throw new Error('hub unreachable') }) })
-    const result = await handleA2a(mesh, 'a', 'send b hi')
-    expect(result.kind).toBe('error')
-    expect(result.text).toBe('hub unreachable')
+  it('lists the roster and queries history', async () => {
+    const mesh = stubMesh()
+    expect(await handleA2a(mesh, AGENT, 'peers')).toEqual({ kind: 'success', text: 'b' })
+    const history = stubMesh({ history: vi.fn(async () => [{
+      messageId: 'm1', messageRef: 'mesh:1', project: 'mesh', sequence: 1,
+      from: { name: 'b', presenceId: 'p-b' }, target: { type: 'project' as const },
+      text: 'earlier', attachments: [], createdAt: 0,
+    }]) })
+    const outcome = await handleA2a(history, AGENT, 'history --limit 5')
+    expect(outcome.kind).toBe('success')
+    expect(outcome.text).toBe('[mesh:1] b -> project\nearlier')
+    expect(history.history).toHaveBeenCalledWith('session-a', { limit: 5 })
+    const empty = stubMesh({ history: vi.fn(async () => []) })
+    expect(await handleA2a(empty, AGENT, 'history')).toEqual({ kind: 'success', text: 'No messages.' })
+  })
+
+  it('shows usage for unknown or malformed subcommands', async () => {
+    const mesh = stubMesh()
+    const unknown = await handleA2a(mesh, AGENT, 'frobnicate')
+    expect(unknown.kind).toBe('error')
+    expect(unknown.text).toContain('/a2a connect')
+    expect((await handleA2a(mesh, AGENT, 'help')).kind).toBe('success')
+    expect((await handleA2a(mesh, AGENT, 'project create')).kind).toBe('error')
+    expect((await handleA2a(mesh, AGENT, 'connect')).kind).toBe('error')
+  })
+
+  it('folds mesh failures into error outcomes', async () => {
+    const mesh = stubMesh({ peers: vi.fn(() => { throw new Error('not connected: run /a2a connect first') }) })
+    const outcome = await handleA2a(mesh, AGENT, 'peers')
+    expect(outcome).toEqual({ kind: 'error', text: 'not connected: run /a2a connect first' })
   })
 })

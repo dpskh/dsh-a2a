@@ -1,10 +1,11 @@
 /**
- * Durable a2a hub domain: projects, members, per-recipient streams, inbox
- * messages, the acknowledgment ledger, and session↔register-name bindings.
- * One domain over the routed backend; the domain's single write chain
- * serializes every mutation, which is what makes send-idempotency, ordered
- * ack, and receipt insertion race-free (each ack batch runs as one chain
- * slot).
+ * Durable a2a hub domain (protocol version 3): project metadata, per-project
+ * sequence counters, the immutable message history, and the msgId
+ * idempotency index. Presence, delivery, and roster state are in-memory
+ * only — messages are the sole durable record. One domain over the routed
+ * backend; the domain's single write chain serializes every mutation, and
+ * the message store adds its own chain so an append (sequence allocation +
+ * inserts) never interleaves with another append.
  * @module @dpskh/a2a/hub/spec
  */
 
@@ -18,99 +19,66 @@ export const KEY_SEP = '/'
 export const a2aProjectRecord = z.object({
   displayName: z.string().optional(),
   description: z.string().optional(),
+  createdByCwd: z.string().optional(),
   createdAt: z.number(),
 })
 
-/**
- * One stored member, including the lease token that guards heartbeat/unregister.
- * `lastSeenAt` advances on heartbeat only (liveness); `lastActivityAt` and
- * `lastSendAt` advance on real mesh activity (send/ack), so the UI can
- * distinguish "online but idle" from "actively talking".
- */
-export const a2aMemberRecord = z.object({
-  cwd: z.string(),
-  pid: z.number(),
-  sessionId: z.string().optional(),
-  caps: z.array(z.string()).default([]),
-  displayName: z.string().optional(),
-  joinedAt: z.number(),
-  lastSeenAt: z.number(),
-  lastActivityAt: z.number().optional(),
-  lastSendAt: z.number().optional(),
-  lastSendTo: z.string().optional(),
-  leaseToken: z.string(),
+/** One per-project sequence counter (seeded at project creation). */
+export const a2aSequenceRecord = z.object({
+  next: z.number(),
+})
+
+/** One stored attachment: a name plus its encoded content bytes. */
+export const a2aAttachmentRecord = z.object({
+  name: z.string(),
+  payload: z.object({
+    encoding: z.enum(['base64', 'gzip+base64']),
+    data: z.string(),
+    uncompressedBytes: z.number(),
+  }),
 })
 
 /**
- * One persistent session↔register-name binding: the hub remembers which
- * session last registered under each name (including `--as`), so a rejoin
- * without an explicit name can restore it. Bindings survive member
- * unregistration — a session closing leaves the name bound, not forgotten.
+ * One stored message. `msgId` rides the idempotency index; the composite
+ * key is `project/sequence`. `contentBytes` is the decoded text plus
+ * attachment byte total, verified at read.
  */
-export const a2aBindingRecord = z.object({
-  lastSessionId: z.string().optional(),
-  displayName: z.string().optional(),
-  createdAt: z.number(),
-  updatedAt: z.number(),
-})
-
-/** Per-(project, recipient) stream counters: next sequence and ack cursor. */
-export const a2aStreamRecord = z.object({
-  nextSequence: z.number(),
-  cursor: z.number(),
-})
-
-/**
- * One stored inbox envelope. `msgId` rides in the composite key
- * (project/recipient/msgId); the rest of the wire shape is derived.
- */
-export const a2aEnvelopeRecord = z.object({
-  kind: z.enum(['message', 'delivery_receipt']),
-  from: z.string(),
-  text: z.string(),
+export const a2aMessageRecord = z.object({
+  msgId: z.string(),
+  senderName: z.string(),
+  senderPresenceId: z.string(),
+  target: z.discriminatedUnion('type', [
+    z.object({
+      type: z.literal('agent'),
+      name: z.string(),
+      presenceId: z.string().optional(),
+    }),
+    z.object({ type: z.literal('project') }),
+  ]),
   encoding: z.enum(['identity', 'gzip+base64']),
+  data: z.string(),
   uncompressedBytes: z.number(),
+  attachments: z.array(a2aAttachmentRecord).default([]),
+  contentBytes: z.number(),
   createdAt: z.number(),
-  serverSequence: z.number(),
-  replyTo: z.string().optional(),
-  replyToRef: z.string().optional(),
-  expectReply: z.boolean().optional(),
-  receiptFor: z.string().optional(),
-  deliveredAt: z.number().optional(),
+  replyToSequence: z.number().optional(),
 })
 
-/**
- * Acknowledgment ledger row: the full envelope copy (so a retried send can
- * return the original envelope after acknowledgment) plus when
- * the recipient acknowledged it. The ledger is retained until project
- * deletion.
- */
-export const a2aAckRecord = z.object({
-  kind: z.enum(['message', 'delivery_receipt']),
-  from: z.string(),
-  text: z.string(),
-  encoding: z.enum(['identity', 'gzip+base64']),
-  uncompressedBytes: z.number(),
-  createdAt: z.number(),
-  serverSequence: z.number(),
-  replyTo: z.string().optional(),
-  replyToRef: z.string().optional(),
-  expectReply: z.boolean().optional(),
-  receiptFor: z.string().optional(),
-  acknowledgedAt: z.number(),
+/** One msgId → (project, sequence) idempotency index row. */
+export const a2aMessageIdRecord = z.object({
+  project: z.string(),
+  sequence: z.number(),
 })
 
 /** Durable hub state, one domain over the routed backend. */
 export const a2aHubDomainSpec = defineDomain({
   name: 'a2a',
-  version: 2,
+  version: 3,
   tables: {
     projects: domainTable<string, z.infer<typeof a2aProjectRecord>>(a2aProjectRecord),
-    members: domainTable<string, z.infer<typeof a2aMemberRecord>>(a2aMemberRecord),
-    bindings: domainTable<string, z.infer<typeof a2aBindingRecord>>(a2aBindingRecord),
-    streams: domainTable<string, z.infer<typeof a2aStreamRecord>>(a2aStreamRecord),
-    messages: domainTable<string, z.infer<typeof a2aEnvelopeRecord>>(a2aEnvelopeRecord),
-    acks: domainTable<string, z.infer<typeof a2aAckRecord>>(a2aAckRecord),
+    sequences: domainTable<string, z.infer<typeof a2aSequenceRecord>>(a2aSequenceRecord),
+    messages: domainTable<string, z.infer<typeof a2aMessageRecord>>(a2aMessageRecord),
+    message_ids: domainTable<string, z.infer<typeof a2aMessageIdRecord>>(a2aMessageIdRecord),
   },
 })
 

@@ -1,45 +1,72 @@
 /**
- * Mesh wire vocabulary: members, projects, envelopes, and the read/ack
- * protocol shapes. Field names mirror the JSON wire; enums are lowercase
- * like the hub routes they ride.
+ * Mesh wire vocabulary (protocol version 3): peers, message targets,
+ * realtime messages, delivery outcomes, and the history query shapes.
+ * Field names mirror the JSON wire; enums are lowercase like the frames
+ * they ride. Presence is in-memory — a socket alive is a member — and
+ * messages are the only durable record.
  * @module @dpskh/a2a/hub/types
  */
 
-/** Member liveness, derived from lastSeenAt (hub-assigned, not client-claimed). */
-export type A2aMemberStatus = 'online' | 'stale' | 'offline'
+import type { EncodedAttachment, EncodedTextPayload } from './payload.ts'
 
-/** One registered mesh member. */
-export interface A2aMember {
-  readonly agentId: string
-  readonly project: string
-  readonly cwd: string
-  readonly pid: number
-  readonly sessionId?: string
-  readonly caps: readonly string[]
-  readonly displayName?: string
-  readonly joinedAt: number
-  readonly lastSeenAt: number
-  /** Last real mesh activity (send/ack) — distinguishes busy from merely heartbeating. */
-  readonly lastActivityAt?: number
-  /** Last outbound send, for the UI's delivery animation. */
-  readonly lastSendAt?: number
-  /** Recipient of the last send, for the UI's delivery animation. */
-  readonly lastSendTo?: string
-  /** Derived liveness, assigned by the hub at read time. */
-  readonly status: A2aMemberStatus
+/** One currently present agent in a project. */
+export interface A2aPeer {
+  /** The claimed roster name, unique within its project. */
+  readonly name: string
+  /** The presence id assigned by the hub at claim; unique per connection. */
+  readonly presenceId: string
 }
 
-/**
- * One persistent session↔register-name binding. Keyed by the hub-registered
- * name; the bound session is the one that last registered under it.
- */
-export interface A2aBinding {
-  readonly hubAgentId: string
+/** A message target as stored in history: direct name, or project broadcast. */
+export type A2aMessageTarget =
+  | { type: 'agent'; name: string; presenceId?: string }
+  | { type: 'project' }
+
+/** The target shape a sender submits: current name, or project broadcast. */
+export type A2aMessageRequestTarget =
+  | { type: 'agent'; name: string }
+  | { type: 'project' }
+
+/** One immutable project-scoped message, as persisted and delivered. */
+export interface A2aRealtimeMessage {
+  /** Opaque sender-chosen idempotency key (retrying the same body returns the original message). */
+  readonly messageId: string
+  /** Friendly reference "<project>:<sequence>" (for example `demo:42`). */
+  readonly messageRef: string
   readonly project: string
-  readonly lastSessionId?: string
-  readonly displayName?: string
+  /** Monotonic per-project sequence, assigned by the hub at append. */
+  readonly sequence: number
+  /** The sending presence at append time. */
+  readonly from: A2aPeer
+  readonly target: A2aMessageTarget
+  readonly payload: EncodedTextPayload
+  readonly attachments: readonly EncodedAttachment[]
   readonly createdAt: number
-  readonly updatedAt: number
+  /** Friendly reference of the replied-to message, when any. */
+  readonly replyTo?: string
+}
+
+/** One delivery outcome reported to the sender. */
+export type A2aDeliveryEvent =
+  | { messageId: string; to: string; status: 'delivered' | 'disconnected' }
+  | { messageId: string; to: string; status: 'failed'; error: string }
+
+/** History query filters. */
+export interface A2aHistoryQuery {
+  readonly project: string
+  /** Only messages before this reference (exclusive). */
+  readonly before?: string
+  /** Only messages after this reference (exclusive). */
+  readonly after?: string
+  /** Maximum messages; defaults to 50, capped at 500. */
+  readonly limit?: number
+  /** Only messages from this sender name. */
+  readonly from?: string
+}
+
+/** One history page: newest-first, newest-capped by decoded byte budget. */
+export interface A2aHistoryPage {
+  readonly messages: readonly A2aRealtimeMessage[]
 }
 
 /** One mesh project. */
@@ -48,6 +75,7 @@ export interface A2aProject {
   readonly displayName?: string
   readonly description?: string
   readonly createdAt: number
+  readonly createdByCwd?: string
 }
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -56,79 +84,11 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-/** Producer provenance of an injected mesh envelope. */
+/** Producer provenance of an injected mesh message. */
 export interface A2aMessageSource {
   kind: 'a2a'
-  /** The envelope's msgId, used by consumers for idempotent delivery. */
+  /** The message's msgId, used by consumers for idempotent delivery. */
   msgId: string
-}
-
-/** Envelope kind: a message or a delivery receipt. */
-export type A2aEnvelopeKind = 'message' | 'delivery_receipt'
-
-/** One mesh envelope as stored and served by the hub. */
-export interface A2aEnvelope {
-  readonly msgId: string
-  readonly kind: A2aEnvelopeKind
-  readonly project: string
-  readonly from: string
-  readonly to: string
-  readonly text: string
-  readonly createdAt: number
-  /** Monotonic per (project, recipient) stream, assigned by the hub. */
-  readonly serverSequence: number
-  /** Friendly reference "<recipient>:<serverSequence>". */
-  readonly messageRef: string
-  /** Raw message id this envelope replies to, when any. */
-  readonly replyTo?: string
-  /** Friendly reference of the replied-to envelope, when any. */
-  readonly replyToRef?: string
-  /** Whether the sender expects a reply; absent means the same as true. */
-  readonly expectReply?: boolean
-  /** For receipts: the msgId of the acknowledged message. */
-  readonly receiptFor?: string
-  /** For receipts: when the acknowledgment landed. */
-  readonly deliveredAt?: number
-}
-
-/** Client-authored message draft. */
-export interface A2aMessageDraft {
-  readonly msgId: string
-  readonly project: string
-  readonly from: string
-  readonly to: string
-  readonly text: string
-  readonly replyTo?: string
-  readonly replyToRef?: string
-  /** Whether the sender expects a reply; the recipient's mesh reminds its agent when unanswered. */
-  readonly expectReply?: boolean
-}
-
-/** One pending-read batch: envelopes after the client's cursor. */
-export interface A2aInboxBatch {
-  readonly envelopes: readonly A2aEnvelope[]
-  readonly cursor: number
-}
-
-/** One acknowledged message's outcome. */
-export interface A2aAcknowledgment {
-  readonly messageId: string
-  readonly serverSequence: number
-  readonly status: 'acknowledged' | 'already_acknowledged'
-}
-
-/** Result of one ack batch. */
-export interface A2aAckBatch {
-  readonly acknowledgments: readonly A2aAcknowledgment[]
-}
-
-/** Registration input. */
-export interface A2aRegistration {
-  readonly project: string
-  readonly agentId: string
-  readonly cwd: string
-  readonly pid: number
-  readonly sessionId?: string
-  readonly caps?: readonly string[]
-  readonly displayName?: string
+  /** The project-scoped friendly reference. */
+  messageRef: string
 }

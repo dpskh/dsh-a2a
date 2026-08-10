@@ -1,8 +1,8 @@
 {
   "name": "@dpskh/a2a",
   "private": true,
-  "description": "Agent2Agent interop for the DeepSeek Harness in one package — standard A2A wire types and JSON-RPC codec, peer and client-transport registries, the HTTP transport, the inbound server bridging tasks onto the main agent session, the model-facing a2a_* tools, and the /a2a command surface with join codes",
-  "version": "0.1.0",
+  "description": "Agent2Agent interop for the DeepSeek Harness in one package — the realtime mesh hub (project registry, immutable message history, WebSocket presence) and mesh client (per-agent connections, serial injection), the model-facing a2a_peers / a2a_message / a2a_history tools, and the /a2a command surface",
+  "version": "0.3.0",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
@@ -42,12 +42,12 @@
     "@deepseek-ai/dsh-storage": "^0.0.1",
     "@deepseek-ai/dsh-tasks": "^0.0.1",
     "@deepseek-ai/dsh-tools": "^0.0.1",
-    "cordis": "^4.0.0-rc.7",
-    "@deepseek-ai/dsh-settings": "^0.0.1"
+    "cordis": "^4.0.0-rc.7"
   },
   "dependencies": {
     "@deepseek-ai/dsh-storage-domain": "workspace:^",
     "schemastery": "^3.18.0",
+    "ws": "^8.21.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -58,8 +58,8 @@
     "@deepseek-ai/dsh-session": "workspace:^",
     "@deepseek-ai/dsh-system-prompt": "workspace:^",
     "@deepseek-ai/dsh-tools": "workspace:^",
-    "cordis": "^4.0.0-rc.7",
-    "@deepseek-ai/dsh-settings": "workspace:^"
+    "@types/ws": "^8.18.1",
+    "cordis": "^4.0.0-rc.7"
   },
   "scripts": {}
 }

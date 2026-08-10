@@ -1,7 +1,7 @@
 /**
  * Real composition: the entry plugin over the storage stack, with a hub
- * host, a mesh client, and the tool/command surfaces — one joined
- * workspace receiving an injected envelope end to end.
+ * host, mesh clients, and the tool/command surfaces — one connected
+ * workspace receiving an injected message end to end.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { Context } from 'cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
-import { apply as a2aApply, A2aHubHostService } from '../src/index.ts'
+import { apply as a2aApply, A2aHubHostService, decodeTextPayload } from '../src/index.ts'
 import { A2aMeshService } from '../src/index.ts'
 
 /** Mount the storage stack manually (the workspace-spec pattern). */
@@ -31,7 +31,6 @@ async function harness(options: { mesh?: boolean } = {}) {
       ? {}
       : {
         mesh: { hubUrl: 'http://127.0.0.1:0', project: 'mesh', agentId: 'agent-a' },
-        caps: ['shell'],
       }),
   })
   const hub = ctx.get('a2aHub')
@@ -46,7 +45,7 @@ async function harness(options: { mesh?: boolean } = {}) {
 }
 
 describe('a2a composition', () => {
-  it('mounts the hub host and opens the registry/inbox over sqlite', async () => {
+  it('mounts the hub host and opens the registry/messages over sqlite', async () => {
     const { ctx, hub, port } = await harness({ mesh: false })
     expect(hub).toBeDefined()
     expect(port).toBeGreaterThan(0)
@@ -79,7 +78,7 @@ describe('a2a composition', () => {
     await vi.waitFor(() => {
       expect(tools).toHaveLength(3)
     }, { timeout: 2000 })
-    expect(tools.map(t => (t as { name: string }).name)).toEqual(['a2a_peers', 'a2a_send', 'a2a_inbox'])
+    expect(tools.map(t => (t as { name: string }).name)).toEqual(['a2a_peers', 'a2a_message', 'a2a_history'])
     expect(commands).toHaveLength(1)
     expect(commands[0]!.definition.name).toBe('a2a')
     // The registered handler routes through the mesh service (the fake hub
@@ -97,25 +96,6 @@ describe('a2a composition', () => {
     expect(hub.port).toBeUndefined()
     expect(hub.url).toBeUndefined()
     expect(hub.registryService.listProjects()).toEqual([])
-    await ctx.fiber.dispose()
-  })
-
-  it('registers the mesh-behavior settings section when a settings service is mounted', async () => {
-    const ctx = new Context()
-    await mountStorage(ctx)
-    const registered: Array<{ ns: unknown; schema: unknown; base: unknown }> = []
-    ctx.provide('settings', {
-      register: (ns: unknown, schema: unknown, options: { base?: unknown }) => {
-        registered.push({ ns, schema, base: options.base })
-        // The live section scope: get() resolves the entry until a change.
-        return { get: () => options.base, watch: () => () => {} }
-      },
-      get: () => undefined,
-    } as never)
-    await ctx.plugin(a2aApply, { mesh: { project: 'mesh', hubUrl: 'http://127.0.0.1:1', persistBindings: false } })
-    expect(registered).toHaveLength(1)
-    expect(registered[0]!.ns).toBe('a2a')
-    expect(registered[0]!.base).toEqual({ persistBindings: false, autoRejoin: true })
     await ctx.fiber.dispose()
   })
 
@@ -165,7 +145,7 @@ describe('a2a composition', () => {
     ctx.provide('agents', { get: () => agent } as never)
     await ctx.plugin(a2aApply, {
       hub: { host: '127.0.0.1', port: 0 },
-      mesh: { project: 'mesh', agentId: 'agent-a', pollIntervalMs: 30, heartbeatMs: 60000 },
+      mesh: { project: 'mesh', agentId: 'agent-a' },
     })
     const hub = ctx.get('a2aHub') as A2aHubHostService
     await vi.waitFor(() => {
@@ -173,10 +153,10 @@ describe('a2a composition', () => {
     }, { timeout: 2000 })
     await hub.registryService.createProject('mesh')
     const mesh = ctx.get('a2aMesh') as A2aMeshService
-    const status = await mesh.join('agent-a')
-    expect(status.joined).toBe(true)
+    const status = await mesh.connect('agent-a')
+    expect(status.connected).toBe(true)
     expect(status.project).toBe('mesh')
-    await mesh.leave()
+    await mesh.disconnect()
     await ctx.fiber.dispose()
   })
 
@@ -189,30 +169,64 @@ describe('a2a composition', () => {
       mesh: { project: 'mesh', agentId: 'agent-a' },
     })
     const mesh = ctx.get('a2aMesh') as A2aMeshService
-    await expect(mesh.join('agent-a')).rejects.toThrow(/no hubUrl/)
+    await expect(mesh.connect('agent-a')).rejects.toThrow(/no hubUrl/)
+    await ctx.fiber.dispose()
+  })
+
+  it('ignores legacy 0.2 mesh config fields at load', async () => {
+    const ctx = new Context()
+    await mountStorage(ctx)
+    // 0.2 fields name behaviors that no longer exist; they are ignored so a
+    // copied old cordis.yml keeps loading without a breaking error.
+    await expect(ctx.plugin(a2aApply, {
+      mesh: {
+        hubUrl: 'http://127.0.0.1:1',
+        project: 'mesh',
+        agentId: 'agent-a',
+        persistBindings: true,
+        autoRejoin: true,
+        pollIntervalMs: 1000,
+        heartbeatMs: 5000,
+        caps: ['api'],
+      } as never,
+    })).resolves.toBeTruthy()
     await ctx.fiber.dispose()
   })
 
   it('drives a full round trip through the composed services', async () => {
     const { ctx, port } = await harness({ mesh: false })
-    const hub = ctx.get('a2aHub') as A2aHubHostService
-    const sender = new Context()
-    sender.provide('agents', { get: () => ({ id: 'sender', status: 'idle', followup: vi.fn(), inject: vi.fn() }) } as never)
-    const senderMesh = new A2aMeshService(sender, {
-      hubUrl: `http://127.0.0.1:${port}`,
-      project: 'mesh',
-      pollIntervalMs: 30,
-      heartbeatMs: 60000,
-    })
-    await hub.registryService.createProject('mesh')
-    await senderMesh.join('sender')
-    const envelope = await senderMesh.send('agent-b', 'hello', { from: 'sender' })
-    expect(envelope.messageRef).toBe('agent-b:1')
-    const read = hub.inboxService.read('mesh', 'agent-b')
-    expect(read.envelopes[0]!.text).toBe('hello')
-    await senderMesh.leave()
-    await sender.fiber.dispose()
-    await ctx.fiber.dispose()
+    try {
+      const hub = ctx.get('a2aHub') as A2aHubHostService
+      await hub.registryService.createProject('mesh')
+      const senderAgent = { id: 'sender', status: 'idle', followup: vi.fn(), inject: vi.fn() }
+      const sender = new Context()
+      sender.provide('agents', { get: () => senderAgent } as never)
+      const senderMesh = new A2aMeshService(sender, {
+        hubUrl: `http://127.0.0.1:${port}`,
+        project: 'mesh',
+      })
+      await senderMesh.connect('sender', 'mesh', 'api')
+      // Sending to an absent name fails immediately — no latent work.
+      await expect(senderMesh.message({
+        from: 'sender',
+        target: { type: 'agent', name: 'nobody' },
+        text: 'hello',
+      })).rejects.toThrow(/recipient is not present/)
+      // Broadcasts land in the message store even with no recipients.
+      const accepted = await senderMesh.message({
+        from: 'sender',
+        target: { type: 'project' },
+        text: 'hello',
+      })
+      expect(accepted.message.messageRef).toBe('mesh:1')
+      const stored = hub.messagesService.get('mesh:1')
+      expect(stored).not.toBeNull()
+      expect(decodeTextPayload(stored!.payload)).toBe('hello')
+      await senderMesh.disconnect('sender')
+      await sender.fiber.dispose()
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 
@@ -224,7 +238,7 @@ it('logs the domain-open failure loud when the hub cannot start', async () => {
   // mismatched medium): the hub's activation failure surfaces as an
   // explicit error instead of a silent hub-less mesh.
   ctx.provide('storageDomain', {
-    open: async () => { throw new Error('version mismatch: medium stamped 1, spec 2') },
+    open: async () => { throw new Error('version mismatch: medium stamped 2, spec 3') },
   } as never)
   await ctx.plugin(a2aApply, { hub: { host: '127.0.0.1', port: 0 } })
   await vi.waitFor(() => {

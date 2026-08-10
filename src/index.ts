@@ -1,47 +1,70 @@
 /**
- * `@dpskh/a2a` 0.2 — the hub-based A2A mesh for the DeepSeek Harness, in one
+ * `@dpskh/a2a` 0.3 — the realtime A2A mesh for the DeepSeek Harness, in one
  * package with one entry plugin. Mounting the plugin provides the mesh hub
- * host (`ctx.a2aHub`: durable registry/inbox over the storage domain, with
- * an optional listening hub server) and the mesh client (`ctx.a2aMesh`:
- * join/heartbeat/idle-aware injection/ack), plus the `a2a_*` tools and the
- * `/a2a` command surface. Delivery is at-least-once with idempotent sends,
- * ordered acknowledgment, and delivery receipts — hub-mesh reliability on
- * a trusted private network.
+ * host (`ctx.a2aHub`: project registry + immutable message history over the
+ * storage domain, with an optional listening hub server that also serves
+ * the realtime WebSocket) and the mesh client (`ctx.a2aMesh`: one
+ * WebSocket presence per joined agent with serial injection), plus the
+ * `a2a_peers` / `a2a_message` / `a2a_history` tools and the `/a2a` command
+ * surface. Presence is a live socket; messages are the durable record —
+ * realtime chat on a trusted private network.
  * @module @dpskh/a2a
  */
 
 import type { Context } from 'cordis'
 import z from 'schemastery'
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
 import { A2aHubHostService, type A2aHubHostConfig } from './hub/host.ts'
 import { A2aMeshService, type MeshConfig } from './mesh.ts'
-
-/** Settings section over the mesh behavior switches (user overrides). */
-const MeshBehaviorSchema = z.object({
-  persistBindings: z.boolean().default(true),
-  autoRejoin: z.boolean().default(true),
-})
 import * as toolsPlugin from './tools.ts'
 import * as commandsPlugin from './commands.ts'
 
 export { A2aError } from './error.ts'
 export type { A2aErrorCode } from './error.ts'
-export * from './constants.ts'
+// The standard-A2A spec constants (constants.ts) and the mesh protocol
+// version (realtime-types.ts) both export `A2A_PROTOCOL_VERSION`, so the
+// mesh version is re-exported under its own name and the spec pin wins the
+// bare name (see constants.ts).
+export { A2A_PROTOCOL_VERSION as MESH_PROTOCOL_VERSION } from './hub/realtime-types.ts'
+export type {
+  A2aClientFrame,
+  A2aServerFrame,
+  A2aAcceptedMessage,
+} from './hub/realtime-types.ts'
 export * from './hub/types.ts'
+export * from './constants.ts'
 export { a2aHubDomainSpec, compositeKey, KEY_SEP } from './hub/spec.ts'
-export { A2aHubRegistry, HEARTBEAT_MS, OFFLINE_MS, STALE_MS } from './hub/registry.ts'
-export { A2aHubInbox } from './hub/inbox.ts'
+export { A2aHubRegistry, ProjectConflictError, UnknownProjectError } from './hub/registry.ts'
+export { A2aHubMessages, MessageIdConflictError, UnknownReplyTargetError, MAX_HISTORY_BYTES } from './hub/messages.ts'
+export { A2aPresenceRegistry, NameInUseError } from './hub/presence.ts'
+export type { A2aPresence } from './hub/presence.ts'
 export { A2aHubServer, NAME_RE } from './hub/server.ts'
-export { A2aHubClient } from './hub/client.ts'
+export { A2aHubClient, probeHub } from './hub/client.ts'
+export type { HubMeta } from './hub/client.ts'
+export { A2aConnection } from './hub/connection.ts'
+export type { A2aConnectionEvents } from './hub/connection.ts'
 export { A2aHubHostService } from './hub/host.ts'
 export type { A2aHubHostConfig } from './hub/host.ts'
 export { A2aMeshService } from './mesh.ts'
-export type { MeshConfig, A2aMeshStatus } from './mesh.ts'
-export { ASYNC_REPLY_GUIDANCE } from './mesh.ts'
+export type { MeshConfig, A2aMeshStatus, A2aMessageView } from './mesh.ts'
+export { DEFAULT_PROJECT, ASYNC_REPLY_GUIDANCE } from './mesh.ts'
+export { snapshotAttachments, materializeAttachments } from './attachments.ts'
+export type { A2aAttachmentReference } from './attachments.ts'
 export { peerView } from './view.ts'
 export type { A2aPeerView } from './view.ts'
-export { encodeTextPayload, decodeTextPayload, TEXT_PLAIN_LIMIT, DECODED_TEXT_LIMIT } from './hub/payload.ts'
-export { formatMessageRef, parseMessageRef } from './hub/message-ref.ts'
+export {
+  encodeTextPayload,
+  decodeTextPayload,
+  encodeBinaryPayload,
+  decodeBinaryPayload,
+  parseEncodedAttachments,
+  validateMessageContent,
+  TEXT_PLAIN_LIMIT,
+  DECODED_TEXT_LIMIT,
+  MAX_MESSAGE_CONTENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+} from './hub/payload.ts'
+export type { EncodedTextPayload, EncodedBinaryPayload, EncodedAttachment } from './hub/payload.ts'
+export { formatMessageRef, parseMessageRef, PROJECT_NAME_RE, AGENT_NAME_RE } from './hub/message-ref.ts'
 export { handleA2a } from './commands.ts'
 export { buildTools } from './tools.ts'
 
@@ -58,14 +81,12 @@ export const name = 'a2a'
 /** Services the entry plugin itself consumes (children declare their own). */
 export const inject: string[] = []
 
-/** One plugin configuration: hub host, mesh client, and tool caps. */
+/** One plugin configuration: hub host and mesh client. */
 export interface Config {
-  /** Optional hub host: run the mesh hub (registry + inbox + HTTP server). */
+  /** Optional hub host: run the mesh hub (registry + history + HTTP/WebSocket server). */
   readonly hub?: A2aHubHostConfig
-  /** Optional mesh client: join a hub project on mount. */
+  /** Optional mesh client: connect one agent's presence on mount. */
   readonly mesh?: MeshConfig
-  /** Capability flags advertised on join. */
-  readonly caps?: string[]
 }
 
 /** Config validator. */
@@ -79,15 +100,12 @@ export const Config: z<Config> = z.object({
   }).default(undefined as never),
   mesh: z.object({
     hubUrl: z.string(),
-    project: z.string().required(),
+    project: z.string(),
+    name: z.string(),
     agentId: z.string(),
-    caps: z.array(z.string()).default([]),
-    persistBindings: z.boolean().default(true),
-    autoRejoin: z.boolean().default(true),
-    pollIntervalMs: z.number(),
-    heartbeatMs: z.number(),
+    autoConnect: z.boolean(),
+    reconnectMs: z.number(),
   }).default(undefined as never),
-  caps: z.array(z.string()).default([]),
 })
 
 /**
@@ -110,19 +128,5 @@ export function apply(ctx: Context, config: Config): void {
     // `inject` metadata the fiber resolves).
     ctx.plugin(toolsPlugin)
     ctx.plugin(commandsPlugin)
-    // User-facing switches over the mesh behavior: the settings section
-    // resolves on top of the composition entry, so a user can override
-    // persistBindings/autoRejoin per deployment without touching cordis.yml.
-    const entry = {
-      persistBindings: config.mesh.persistBindings ?? true,
-      autoRejoin: config.mesh.autoRejoin ?? true,
-    }
-    installSettingsSection(ctx, settingsNamespace('a2a'), MeshBehaviorSchema, entry, {
-      // The mesh service reads the resolved value through ctx.settings on
-      // each join; nothing derives at registration time.
-      /* v8 ignore next 4 -- empty hooks: the consumer reads the section lazily */
-      setSource: () => {},
-      onChange: () => {},
-    })
   }
 }

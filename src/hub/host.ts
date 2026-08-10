@@ -1,13 +1,14 @@
 /**
- * The hub host service: opens the a2a storage domain, exposes the registry
- * and inbox, and — when configured — listens as the mesh hub. The domain
- * needs a routed storage backend from the composition (the deployment
- * decides the medium); a missing storage form fails the service init loud.
+ * The hub host service: opens the a2a storage domain, exposes the project
+ * registry and message store, and — when configured — listens as the mesh
+ * hub (HTTP + realtime WebSocket). The domain needs a routed storage
+ * backend from the composition (the deployment decides the medium); a
+ * missing storage form fails the service init loud.
  * @module @dpskh/a2a/hub/host
  */
 
 import { Service, type Context } from 'cordis'
-import { A2aHubInbox } from './inbox.ts'
+import { A2aHubMessages } from './messages.ts'
 import { A2aHubRegistry } from './registry.ts'
 import { A2aHubServer } from './server.ts'
 import { a2aHubDomainSpec } from './spec.ts'
@@ -23,8 +24,9 @@ export interface A2aHubHostConfig {
 }
 
 /**
- * The mesh hub host (`ctx.a2aHub`): one open a2a domain with the registry,
- * inbox, and an optional listening hub server. Everything rides the service
+ * The mesh hub host (`ctx.a2aHub`): one open a2a domain with the project
+ * registry, the message store, and an optional listening hub server (HTTP
+ * routes plus the realtime WebSocket). Everything rides the service
  * fiber's effect: the domain closes and the server stops with the fiber
  * (HMR-safe).
  */
@@ -34,13 +36,12 @@ export class A2aHubHostService extends Service {
   private readonly serverConfig: A2aHubHostConfig | undefined
   private readonly bindHost: string
   private registry: A2aHubRegistry | undefined
-  private inbox: A2aHubInbox | undefined
+  private messages: A2aHubMessages | undefined
   private server: A2aHubServer | undefined
-  private actualPort = 0
 
   /**
    * @param ctx - Cordis context with a mounted storage-domain facility.
-   * @param config - hub bind configuration; omit to run registry/inbox
+   * @param config - hub bind configuration; omit to run registry/messages
    * without a listening server (pure client deployments).
    */
   constructor(ctx: Context, config?: A2aHubHostConfig) {
@@ -60,7 +61,7 @@ export class A2aHubHostService extends Service {
         throw error
       }
       this.registry = new A2aHubRegistry(domain)
-      this.inbox = new A2aHubInbox(domain)
+      this.messages = new A2aHubMessages(domain)
       const serverConfig = this.serverConfig
       if (serverConfig !== undefined) {
         const server = new A2aHubServer({
@@ -68,9 +69,9 @@ export class A2aHubHostService extends Service {
           port: serverConfig.port,
           ...(serverConfig.maxPort === undefined ? {} : { maxPort: serverConfig.maxPort }),
           registry: this.registry,
-          inbox: this.inbox,
+          messages: this.messages,
         })
-        this.actualPort = await server.listen()
+        await server.listen()
         this.server = server
       }
       return async () => {
@@ -80,7 +81,7 @@ export class A2aHubHostService extends Service {
     }, 'a2aHub.lifetime')
   }
 
-  /** The member/project registry. */
+  /** The project registry. */
   get registryService(): A2aHubRegistry {
     const registry = this.registry
     /* v8 ignore next 2 -- defensive: the lifetime effect assigns before any external call */
@@ -90,14 +91,14 @@ export class A2aHubHostService extends Service {
     return registry
   }
 
-  /** The inbox. */
-  get inboxService(): A2aHubInbox {
-    const inbox = this.inbox
+  /** The message store. */
+  get messagesService(): A2aHubMessages {
+    const messages = this.messages
     /* v8 ignore next 2 -- defensive: the lifetime effect assigns before any external call */
-    if (inbox === undefined) {
-      throw new Error('a2aHub inbox is not ready (service fiber did not activate)')
+    if (messages === undefined) {
+      throw new Error('a2aHub messages are not ready (service fiber did not activate)')
     }
-    return inbox
+    return messages
   }
 
   /**
@@ -105,7 +106,7 @@ export class A2aHubHostService extends Service {
    * @returns the port, or `undefined` before start or without a server.
    */
   get port(): number | undefined {
-    return this.server === undefined ? undefined : this.actualPort
+    return this.server?.port
   }
 
   /**
@@ -115,7 +116,7 @@ export class A2aHubHostService extends Service {
    * without a server.
    */
   get url(): string | undefined {
-    return this.server === undefined ? undefined : `http://${this.bindHost}:${this.actualPort}`
+    return this.server?.url
   }
 
   /** Open the a2a storage domain. */

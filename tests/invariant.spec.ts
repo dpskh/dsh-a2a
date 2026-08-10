@@ -1,5 +1,5 @@
 /**
- * a2a invariant companion: the mesh-changed stream must stay well-formed.
+ * a2a invariant companion: the presence-changed stream must stay well-formed.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -14,38 +14,49 @@ async function setup(): Promise<Context> {
   return ctx
 }
 
+function presence(overrides: Partial<{ project: string; agentId: string; name: string; presenceId: string; joined: boolean }> = {}) {
+  return {
+    project: 'mesh',
+    agentId: 'session-a',
+    name: 'api',
+    presenceId: 'presence-api',
+    joined: true,
+    ...overrides,
+  }
+}
+
 describe('a2a invariants', () => {
-  it('accepts join/leave lifecycle pairs per membership', async () => {
+  it('accepts connect/disconnect lifecycle pairs per presence', async () => {
     const ctx = await setup()
-    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
-    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: false })
-    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: true })
-    ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
+    ctx.emit('a2a/presence-changed', presence())
+    ctx.emit('a2a/presence-changed', presence({ joined: false }))
+    ctx.emit('a2a/presence-changed', presence({ name: 'web', presenceId: 'presence-web' }))
+    ctx.emit('a2a/presence-changed', presence({ name: 'web', presenceId: 'presence-web', joined: false }))
     await ctx.fiber.dispose()
   })
 
   it('rejects empty identity fields', async () => {
     const ctx = await setup()
     expect(() => {
-      ctx.emit('a2a/mesh-changed', { project: '', agentId: 'a', joined: true })
-    }).toThrow(/non-empty project and agentId/)
+      ctx.emit('a2a/presence-changed', presence({ project: '' }))
+    }).toThrow(/non-empty project, agentId, name, and presenceId/)
     expect(() => {
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: '', joined: true })
-    }).toThrow(/non-empty project and agentId/)
+      ctx.emit('a2a/presence-changed', presence({ name: '' }))
+    }).toThrow(/non-empty project, agentId, name, and presenceId/)
     await ctx.fiber.dispose()
   })
 
-  it('rejects repeated join or leave states', async () => {
+  it('rejects repeated connect or disconnect states', async () => {
     const ctx = await setup()
     expect(() => {
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'a', joined: true })
-    }).toThrow(/repeated join/)
+      ctx.emit('a2a/presence-changed', presence())
+      ctx.emit('a2a/presence-changed', presence())
+    }).toThrow(/repeated connect/)
     expect(() => {
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: true })
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
-      ctx.emit('a2a/mesh-changed', { project: 'mesh', agentId: 'b', joined: false })
-    }).toThrow(/repeated leave/)
+      ctx.emit('a2a/presence-changed', presence({ name: 'web', presenceId: 'p' }))
+      ctx.emit('a2a/presence-changed', presence({ name: 'web', presenceId: 'p', joined: false }))
+      ctx.emit('a2a/presence-changed', presence({ name: 'web', presenceId: 'p', joined: false }))
+    }).toThrow(/repeated disconnect/)
     await ctx.fiber.dispose()
   })
 })

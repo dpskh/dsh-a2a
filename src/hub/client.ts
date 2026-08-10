@@ -1,29 +1,18 @@
 /**
- * The mesh hub client: typed fetch wrapper over one hub's `/api` routes.
- * The hub is a trusted-network peer (no caller authentication), mirroring
- * the omp trust model — never expose a hub URL to an untrusted network.
+ * The mesh hub client: typed fetch wrapper over one hub's `/api` project
+ * routes, the `/v1/meta` probe, and the `/v1/history` query. The hub is a
+ * trusted-network peer (no caller authentication), mirroring the omp trust
+ * model — never expose a hub URL to an untrusted network. Realtime
+ * presence and messaging ride {@link A2aConnection}, not this client.
  * @module @dpskh/a2a/hub/client
  */
 
 import { A2aError } from '../error.ts'
-import type {
-  A2aAckBatch,
-  A2aBinding,
-  A2aEnvelope,
-  A2aInboxBatch,
-  A2aMember,
-  A2aMessageDraft,
-  A2aProject,
-} from './types.ts'
+import { A2A_PROTOCOL_VERSION } from './realtime-types.ts'
+import type { A2aHistoryPage, A2aHistoryQuery, A2aProject } from './types.ts'
 
 /** Wire envelope of one route call. */
 type WireEnvelope = { result?: unknown; error?: { code: string; message: string } }
-
-/** One registered lease (the token is returned exactly once, at register). */
-export interface A2aLease {
-  readonly member: A2aMember
-  readonly leaseToken: string
-}
 
 /** Constructor options. */
 export interface A2aHubClientOptions {
@@ -36,10 +25,7 @@ export interface A2aHubClientOptions {
 /** Default per-request timeout. */
 const DEFAULT_TIMEOUT_MS = 10_000
 
-/**
- * The mesh hub client. One instance per joined workspace; every method maps
- * to one `/api` route on the hub.
- */
+/** The mesh hub client. Every method maps to one hub surface. */
 export class A2aHubClient {
   private readonly baseUrl: string
   private readonly timeoutMs: number
@@ -52,13 +38,32 @@ export class A2aHubClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   }
 
+  /** The hub base URL (WebSocket connections derive `ws://…/v1/connect` from it). */
+  get url(): string {
+    return this.baseUrl
+  }
+
+  /**
+   * Read the hub's protocol metadata.
+   * @returns the meta; `null` when the hub is not reachable.
+   */
+  async meta(): Promise<HubMeta | null> {
+    try {
+      return await this.fetchJson<HubMeta>(`${this.baseUrl}/v1/meta`, {
+        signal: AbortSignal.timeout(1_500),
+      })
+    } catch {
+      return null
+    }
+  }
+
   /**
    * Create one project.
    * @param name - project name.
-   * @param meta - display name and description.
+   * @param meta - display name, description, and creating cwd.
    * @returns the created project.
    */
-  async createProject(name: string, meta: { displayName?: string; description?: string } = {}): Promise<A2aProject> {
+  async createProject(name: string, meta: { displayName?: string; description?: string; createdByCwd?: string } = {}): Promise<A2aProject> {
     const { project } = await this.call<{ project: A2aProject }>('projects.create', { name, ...meta })
     return project
   }
@@ -73,7 +78,7 @@ export class A2aHubClient {
   }
 
   /**
-   * Delete one project and its state.
+   * Delete one project and its history. Refused while presences are active.
    * @param name - project name.
    * @returns true when the project existed.
    */
@@ -83,134 +88,17 @@ export class A2aHubClient {
   }
 
   /**
-   * Register this workspace as a member.
-   * @param input - registration details.
-   * @returns the member and its lease token.
+   * Query one project's history.
+   * @param query - project, cursors, sender filter, and limit.
+   * @returns the matched messages.
    */
-  async register(input: {
-    project: string
-    agentId: string
-    cwd: string
-    pid: number
-    sessionId?: string
-    caps?: readonly string[]
-    displayName?: string
-  }): Promise<A2aLease> {
-    return this.call<A2aLease>('members.register', input)
-  }
-
-  /**
-   * Refresh the membership lease.
-   * @param project - project name.
-   * @param agentId - member agent id.
-   * @param leaseToken - the token from registration.
-   * @returns the refreshed member.
-   */
-  async heartbeat(project: string, agentId: string, leaseToken: string): Promise<A2aMember> {
-    const { member } = await this.call<{ member: A2aMember }>('members.heartbeat', { project, agentId, leaseToken })
-    return member
-  }
-
-  /**
-   * Leave the project.
-   * @param project - project name.
-   * @param agentId - member agent id.
-   * @param leaseToken - the token from registration.
-   * @returns true when the member was removed.
-   */
-  async unregister(project: string, agentId: string, leaseToken: string): Promise<boolean> {
-    const { removed } = await this.call<{ removed: boolean }>('members.unregister', { project, agentId, leaseToken })
-    return removed
-  }
-
-  /**
-   * List project members.
-   * @param project - project name.
-   * @param all - include offline members.
-   * @returns members sorted by agent id.
-   */
-  async listMembers(project: string, all = false): Promise<A2aMember[]> {
-    const { members } = await this.call<{ members: A2aMember[] }>('members.list', { project, all })
-    return members
-  }
-
-  /**
-   * List the project's persistent session↔name bindings (offline names
-   * included — bindings survive unregistration).
-   * @param project - project name.
-   * @returns bindings sorted by name.
-   */
-  async listBindings(project: string): Promise<A2aBinding[]> {
-    const { bindings } = await this.call<{ bindings: A2aBinding[] }>('bindings.list', { project })
-    return bindings
-  }
-
-  /**
-   * Resolve the register name a session should restore.
-   * @param project - project name.
-   * @param sessionId - the local session id.
-   * @returns the bound register name, or undefined when the session has none.
-   */
-  async resolveBinding(project: string, sessionId: string): Promise<string | undefined> {
-    const { hubAgentId } = await this.call<{ hubAgentId?: string }>('bindings.resolve', { project, sessionId })
-    return hubAgentId
-  }
-
-  /**
-   * Set a binding's display name.
-   * @param project - project name.
-   * @param hubAgentId - the register name.
-   * @param displayName - the new display name.
-   * @returns the updated binding.
-   */
-  async renameBinding(project: string, hubAgentId: string, displayName: string): Promise<A2aBinding> {
-    const { binding } = await this.call<{ binding: A2aBinding }>('bindings.rename', { project, hubAgentId, displayName })
-    return binding
-  }
-
-  /**
-   * Delete a binding (forgets the session↔name memory; an online member
-   * under that name is untouched).
-   * @param project - project name.
-   * @param hubAgentId - the register name.
-   * @returns true when the binding existed.
-   */
-  async deleteBinding(project: string, hubAgentId: string): Promise<boolean> {
-    const { deleted } = await this.call<{ deleted: boolean }>('bindings.delete', { project, hubAgentId })
-    return deleted
-  }
-
-  /**
-   * Send one message draft.
-   * @param draft - the message draft.
-   * @returns the stored envelope.
-   */
-  async send(draft: A2aMessageDraft): Promise<A2aEnvelope> {
-    const { envelope } = await this.call<{ envelope: A2aEnvelope }>('messages.send', { draft })
-    return envelope
-  }
-
-  /**
-   * Read pending envelopes after the cursor (does not advance it).
-   * @param project - project name.
-   * @param recipient - the receiving member.
-   * @param cursor - last acknowledged sequence.
-   * @returns the ordered batch.
-   */
-  async readInbox(project: string, recipient: string, cursor = 0): Promise<A2aInboxBatch> {
-    const { batch } = await this.call<{ batch: A2aInboxBatch }>('inbox.read', { project, recipient, cursor })
-    return batch
-  }
-
-  /**
-   * Acknowledge delivered messages in stream order.
-   * @param project - project name.
-   * @param recipient - the acknowledging member.
-   * @param messageIds - delivered message ids.
-   * @returns per-message outcomes.
-   */
-  async ack(project: string, recipient: string, messageIds: readonly string[]): Promise<A2aAckBatch> {
-    return this.call<A2aAckBatch>('inbox.ack', { project, recipient, messageIds })
+  async history(query: A2aHistoryQuery): Promise<A2aHistoryPage> {
+    const parameters = new URLSearchParams({ project: query.project })
+    if (query.before !== undefined) parameters.set('before', query.before)
+    if (query.after !== undefined) parameters.set('after', query.after)
+    if (query.from !== undefined) parameters.set('from', query.from)
+    if (query.limit !== undefined) parameters.set('limit', String(query.limit))
+    return this.fetchJson<A2aHistoryPage>(`${this.baseUrl}/v1/history?${parameters}`)
   }
 
   /** Call one route with a timeout; transport and business errors fold into A2aError. */
@@ -247,4 +135,46 @@ export class A2aHubClient {
     }
     return envelope.result as T
   }
+
+  /** Fetch one JSON surface with error folding. */
+  private async fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+    const response = await fetch(url, init)
+    const body = (await response.json().catch(() => ({}))) as T & { error?: string }
+    if (!response.ok) {
+      throw new A2aError(
+        body.error ? body.error : `HTTP ${response.status} ${url}`,
+        'A2A_HTTP_STATUS',
+      )
+    }
+    return body
+  }
+}
+
+/** Hub protocol metadata served by `/v1/meta`. */
+export interface HubMeta {
+  readonly pid: number
+  readonly port: number
+  readonly baseUrl: string
+  readonly startedAt: number
+  readonly protocolVersion: number
+}
+
+/**
+ * Probe one hub URL and verify the protocol version.
+ * @param baseUrl - the hub base URL.
+ * @returns the hub meta when reachable and version-matched.
+ * @throws {A2aError} when unreachable or version-mismatched.
+ */
+export async function probeHub(baseUrl: string): Promise<HubMeta> {
+  const meta = await new A2aHubClient({ baseUrl }).meta()
+  if (meta === null) {
+    throw new A2aError(`A2A hub not reachable at ${baseUrl}`, 'A2A_CLIENT_TRANSPORT')
+  }
+  if (meta.protocolVersion !== A2A_PROTOCOL_VERSION) {
+    throw new A2aError(
+      `A2A protocol mismatch: client=${A2A_PROTOCOL_VERSION}, hub=${meta.protocolVersion}`,
+      'A2A_PROTOCOL_MISMATCH',
+    )
+  }
+  return meta
 }
