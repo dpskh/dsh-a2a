@@ -1,10 +1,9 @@
 /**
  * Browser A2A plugin: the connection-graph tab plus the composer-adjacent
- * identity badge and register-name panel. Pure consumer — data and verbs
- * ride the host a2a domain (`a2a.listPeers` / `a2a.join` /
- * `a2a.bindingsList` / `a2a.bindingsRename` / `a2a.bindingsDelete` /
- * `a2a.disconnect`) through the shared api client; the node half of
- * `@dpskh/a2a` owns the seams, tools, and command surface.
+ * identity badge and presence panel. Pure consumer — data and verbs ride
+ * the host a2a domain (`a2a.listPeers` / `a2a.connect` / `a2a.projectsList`
+ * / `a2a.projectCreate` / `a2a.disconnect`) through the shared api client;
+ * the node half of `@dpskh/a2a` owns the seams, tools, and command surface.
  */
 import type { Context } from 'cordis'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'

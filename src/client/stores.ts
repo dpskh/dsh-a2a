@@ -2,28 +2,28 @@
  * Per-session A2A identity store shared by the composer-adjacent badge and
  * its settings panel. The plugin creates the handle at apply time so
  * identity follows the fiber; the panel's open state and the session's
- * current register name cross the two entries through it.
+ * current presence cross the two entries through it.
  */
 import { defineStore, type EngineStoreHandle } from '@deepseek-ai/dsh-client-runtime/client'
 
-/** The session's register-name identity as the badge and panel share it. */
+/** The session's presence as the badge and panel share it. */
 export interface A2aSessionState {
-  /** Whether the register-name settings panel is expanded. */
+  /** Whether the presence settings panel is expanded. */
   panelOpen: boolean
-  /** The session's current register name; null when not set. */
-  registerName: string | null
-  /** Live status of the register name; 'unset' when the session has none. */
-  status: 'online' | 'stale' | 'offline' | 'unset'
-  /** Live activity of the occupying member, when online. */
-  lastActivityAt?: number
+  /** The session's roster name; null when not connected. */
+  name: string | null
+  /** The connected project; null when not connected. */
+  project: string | null
+  /** Whether a presence is currently connected. */
+  connected: boolean
 }
 
 /** Declared action shape of the A2A session store. */
 type A2aSessionActions = {
   togglePanel: (state: A2aSessionState) => void
-  setIdentity: (
+  setPresence: (
     state: A2aSessionState,
-    identity: { registerName: string | null; status: A2aSessionState['status']; lastActivityAt?: number },
+    presence: { connected: boolean; name: string | null; project: string | null },
   ) => void
 }
 
@@ -33,17 +33,13 @@ type A2aSessionActions = {
  */
 export function createA2aSessionStore(): EngineStoreHandle<A2aSessionState, A2aSessionActions> {
   return defineStore({
-    init: (): A2aSessionState => ({ panelOpen: false, registerName: null, status: 'unset' }),
+    init: (): A2aSessionState => ({ panelOpen: false, name: null, project: null, connected: false }),
     actions: {
       togglePanel: (d) => { d.panelOpen = !d.panelOpen },
-      setIdentity: (d, identity) => {
-        d.registerName = identity.registerName
-        d.status = identity.status
-        if (identity.lastActivityAt === undefined) {
-          delete d.lastActivityAt
-        } else {
-          d.lastActivityAt = identity.lastActivityAt
-        }
+      setPresence: (d, presence) => {
+        d.connected = presence.connected
+        d.name = presence.name
+        d.project = presence.project
       },
     },
   })
