@@ -1,0 +1,501 @@
+/* A2A view: register-name list on the left, connection graph on the right.
+   Status dots share one visual language; graph edges and nodes grey out for
+   offline bindings. Pure CSS, no measurement. */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 16px;
+  overflow: auto;
+  /* Elevated sheet: the scrollbar thumb takes the l2 elevation tokens. The
+     declaration sits on the scroller itself because this view is the elevated
+     surface (see ui-theme styles/scrollbar.css for the rebinding contract). */
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.summary {
+  flex: 1;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.refresh {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+}
+
+.refresh:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.error {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  overflow-wrap: anywhere;
+}
+
+/* Tab bar: Connect / Projects switch. */
+.tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.tab {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+}
+
+.tab:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.tabActive {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+/* Projects tab: current-project card, project list, create form. */
+.projects {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow: auto;
+}
+
+.projectCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.projectName {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.createRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.createRow .editInput {
+  flex: 1;
+}
+
+.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-height: 0;
+  font-size: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Two-column body: fixed list, fluid graph. */
+.main {
+  display: flex;
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  flex: none;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+.listTitle,
+.graphTitle {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dsw-alias-label-tertiary);
+  margin: 0;
+}
+
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+/* Status dot: the shared visual language with the graph badges. */
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.dotonline {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.dotstale {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.dotoffline {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+/* Live activity: the dot breathes while idle-online and pulses while
+   actively talking (lastActivityAt within the active window). */
+.dotIdle {
+  animation: dsh-a2a-breath 2.4s ease-in-out infinite;
+}
+
+.dotActive {
+  animation: dsh-a2a-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dsh-a2a-breath {
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  50% { transform: scale(1.15); opacity: 0.9; }
+}
+
+@keyframes dsh-a2a-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--dsw-alias-state-success-primary); }
+  50% { transform: scale(1.35); box-shadow: 0 0 0 4px transparent; }
+}
+
+.rowName {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowMeta {
+  flex: none;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rowActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.action {
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+}
+
+.action:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.deletePrompt {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.editInput {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.emptyBindings {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  margin: 0;
+}
+
+/* The graph column: peers are absolutely positioned on percentage
+   coordinates, so the canvas owns a fixed minimum height. */
+.graph {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.canvas {
+  position: relative;
+  flex: 1;
+  min-height: 320px;
+}
+
+.edges {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.edges line {
+  stroke: var(--dsw-alias-line-secondary);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.edges .edgeOffline {
+  stroke-dasharray: 3 3;
+  opacity: 0.5;
+}
+
+.center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 200px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.centerLabel {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.centerId {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One node on the orbit; its center sits on the percentage coordinate
+   the edge targets, so the line appears to plug into the card. */
+.peer {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  width: 300px;
+  max-width: 46%;
+}
+
+.peerOffline {
+  opacity: 0.55;
+}
+
+.peerCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.badge {
+  flex: none;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.peerName {
+  flex: none;
+  max-width: 40%;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peerTarget {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leave {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+}
+
+.leave:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.statusonline {
+  color: var(--dsw-alias-label-primary);
+}
+
+.statusstale {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.statusoffline {
+  opacity: 0.55;
+}
+
+/* Delivery animation: the dot flies from the sender's node to the
+   recipient's along the straight edge, then the recipient rings once.
+   The keyframes animate left/top (percentage coordinates of the orbit
+   canvas); the animation is one-shot on a 6px element, so the layout cost
+   is bounded. */
+.flyDot {
+  position: absolute;
+  z-index: 3;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary);
+  pointer-events: none;
+  animation: dsh-a2a-fly 0.4s ease-in-out forwards;
+}
+
+@keyframes dsh-a2a-fly {
+  from { left: var(--dsh-a2a-fly-x0); top: var(--dsh-a2a-fly-y0); }
+  to { left: var(--dsh-a2a-fly-x1); top: var(--dsh-a2a-fly-y1); }
+}
+
+.receiverRing {
+  position: absolute;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--dsw-alias-state-success-primary);
+  pointer-events: none;
+  animation: dsh-a2a-ring 0.3s ease-out forwards;
+}
+
+@keyframes dsh-a2a-ring {
+  from { transform: translate(-50%, -50%) scale(0.6); opacity: 0.9; }
+  to { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
+}
+
+/* Reduced-motion accessibility: all animation collapses to static state. */
+@media (prefers-reduced-motion: reduce) {
+  .dotIdle,
+  .dotActive,
+  .flyDot,
+  .receiverRing {
+    animation: none;
+  }
+}
+
+/* Stable per-name accent strip (hash palette, same color everywhere the
+   name appears). */
+.tint {
+  flex: none;
+  width: 3px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.tintGreen { background: var(--dsw-static-green-500); }
+.tintBlue { background: var(--dsw-static-blue-500); }
+.tintAmber { background: var(--dsw-static-amber-500); }
+.tintRed { background: var(--dsw-static-red-500); }
+.tintDeepseek { background: var(--dsw-static-deepseek-500); }

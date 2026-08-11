@@ -1,0 +1,89 @@
+/* A2A identity badge next to the composer: register name plus a live
+   status dot sharing the breath/pulse animation language of the A2A tab. */
+
+.badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  cursor: pointer;
+}
+
+.badge:hover,
+.badge.open {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.name {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.dotonline {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.dotstale {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.dotoffline {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.dotunset {
+  background: var(--dsw-alias-label-tertiary);
+  opacity: 0.5;
+}
+
+/* Live activity: breath while idle-online, pulse while actively talking
+   (same cadences as the A2A tab's dots). */
+.dotIdle {
+  animation: dsh-a2a-badge-breath 2.4s ease-in-out infinite;
+}
+
+.dotActive {
+  animation: dsh-a2a-badge-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dsh-a2a-badge-breath {
+  0%, 100% { transform: scale(1); opacity: 0.45; }
+  50% { transform: scale(1.15); opacity: 0.9; }
+}
+
+@keyframes dsh-a2a-badge-pulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--dsw-alias-state-success-primary); }
+  50% { transform: scale(1.35); box-shadow: 0 0 0 4px transparent; }
+}
+
+.errorDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-error-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dotIdle,
+  .dotActive {
+    animation: none;
+  }
+}
