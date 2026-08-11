@@ -45,7 +45,7 @@ export type { A2aConnectionEvents } from './hub/connection.ts'
 export { A2aHubHostService } from './hub/host.ts'
 export type { A2aHubHostConfig } from './hub/host.ts'
 export { A2aMeshService } from './mesh.ts'
-export type { MeshConfig, A2aMeshStatus, A2aMessageView } from './mesh.ts'
+export type { MeshConfig, A2aMeshStatus, A2aMessageView, StoredConnection } from './mesh.ts'
 export { DEFAULT_PROJECT, ASYNC_REPLY_GUIDANCE } from './mesh.ts'
 export { snapshotAttachments, materializeAttachments } from './attachments.ts'
 export type { A2aAttachmentReference } from './attachments.ts'
@@ -104,6 +104,7 @@ export const Config: z<Config> = z.object({
     name: z.string(),
     agentId: z.string(),
     autoConnect: z.boolean(),
+    persistConnections: z.boolean(),
     reconnectMs: z.number(),
   }).default(undefined as never),
 })

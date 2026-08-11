@@ -10,9 +10,11 @@
  */
 
 import { Service, type Context } from 'cordis'
+import z from 'schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { settingsNamespace, type SettingsScope } from '@deepseek-ai/dsh-settings'
 import { materializeAttachments, snapshotAttachments, type A2aAttachmentReference } from './attachments.ts'
 import { A2aError } from './error.ts'
 import { A2aHubClient, probeHub } from './hub/client.ts'
@@ -68,9 +70,31 @@ export interface MeshConfig {
    * to true; fresh presences never join uninvited.
    */
   readonly autoConnect?: boolean
+  /**
+   * Remember each agent's last successful connection under its session id
+   * and reconnect it when the agent registers — the GUI path, where session
+   * ids are dynamic and no static `agentId` is configured. Records live in
+   * the `a2a-connections` settings namespace; an explicit disconnect forgets
+   * its record. Requires a mounted settings service. Defaults to false.
+   */
+  readonly persistConnections?: boolean
   /** Initial reconnect delay in ms (doubles to a 10 s cap). */
   readonly reconnectMs?: number
 }
+
+/** One persisted per-session connection: the project and roster name. */
+export interface StoredConnection {
+  readonly project: string
+  readonly name: string
+}
+
+/** Settings schema for the per-session connection records (agent id → connection). */
+const ConnectionsSchema = z.object({
+  connections: z.dict(z.object({
+    project: z.string(),
+    name: z.string(),
+  })).default({}),
+})
 
 /** Default project when the config omits one. */
 export const DEFAULT_PROJECT = 'main'
@@ -122,6 +146,8 @@ export class A2aMeshService extends Service {
   private client: A2aHubClient | undefined
   private readonly memberships = new Map<string, Membership>()
   private lifecycleListening = false
+  /** Persisted per-session connections, when `persistConnections` and settings are mounted. */
+  private connectionScope: SettingsScope<{ connections: Record<string, StoredConnection> }> | undefined
 
   /**
    * @param ctx - Cordis context with the agent registry.
@@ -130,6 +156,16 @@ export class A2aMeshService extends Service {
   constructor(ctx: Context, config: MeshConfig) {
     super(ctx, 'a2aMesh')
     this.config = config
+    if (config.persistConnections) {
+      // The settings service is optional: without it, connection memory is
+      // simply unavailable and the mesh behaves exactly as composed.
+      ctx.inject(['settings'], (sctx) => {
+        this.connectionScope = sctx.settings.register(settingsNamespace('a2a-connections'), ConnectionsSchema)
+        sctx.effect(() => () => {
+          this.connectionScope = undefined
+        })
+      })
+    }
     // The lifecycle listeners must be live from service activation, not from
     // the first connect: a cold start (web restart, GUI opening) creates
     // agents before any presence exists, so an auto-connect that only
@@ -210,6 +246,9 @@ export class A2aMeshService extends Service {
       this.scheduleReconnect(membership)
       throw error
     }
+    if (this.config.persistConnections) {
+      await this.storeConnection(resolved, resolvedProject, resolvedName)
+    }
     return this.status(resolved)
   }
 
@@ -235,6 +274,9 @@ export class A2aMeshService extends Service {
         presenceId,
         joined: false,
       })
+    }
+    if (this.config.persistConnections) {
+      await this.forgetConnection(membership.agentId)
     }
     return true
   }
@@ -384,17 +426,46 @@ export class A2aMeshService extends Service {
   }
 
   /**
-   * Auto-connect the configured agent when it registers. Failures degrade
-   * to the reconnect timer: a transient hub or an unknown project must not
-   * block session startup.
+   * Auto-connect on agent registration: the configured agent always joins;
+   * with `persistConnections`, any agent with a stored record rejoins its
+   * last project and name. Failures degrade to the reconnect timer: a
+   * transient hub or an unknown project must not block session startup.
    */
   private handleAgentCreated(agentId: string): void {
     if (this.config.autoConnect === false) return
-    if (agentId !== this.config.agentId) return
     if (this.memberships.has(agentId)) return
-    void this.connect(agentId).catch((error: unknown) => {
+    const fail = (error: unknown): void => {
       this.ctx.logger.warn(`a2a mesh: auto-connect failed for "${agentId}": ${String(error)}`)
-    })
+    }
+    if (agentId === this.config.agentId) {
+      void this.connect(agentId).catch(fail)
+      return
+    }
+    const stored = this.config.persistConnections ? this.storedConnection(agentId) : undefined
+    if (stored === undefined) return
+    void this.connect(agentId, stored.project, stored.name).catch(fail)
+  }
+
+  /** One agent's persisted connection record, when present. */
+  private storedConnection(agentId: string): StoredConnection | undefined {
+    return this.connectionScope?.get().connections[agentId]
+  }
+
+  /** Persist one successful connection under its agent id. */
+  private async storeConnection(agentId: string, project: string, name: string): Promise<void> {
+    const scope = this.connectionScope
+    if (scope === undefined) return
+    await scope.update({ connections: { ...scope.get().connections, [agentId]: { project, name } } })
+  }
+
+  /** Forget one agent's persisted connection (an explicit disconnect). */
+  private async forgetConnection(agentId: string): Promise<void> {
+    const scope = this.connectionScope
+    if (scope === undefined) return
+    const next = Object.fromEntries(
+      Object.entries(scope.get().connections).filter(([id]) => id !== agentId),
+    )
+    await scope.update({ connections: next })
   }
 
   /** Open one membership's connection and wire its events. */

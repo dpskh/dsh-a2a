@@ -19,6 +19,7 @@
       agentId: main           # local agent this presence belongs to
       name: main              # roster name; defaults to the agent id
       autoConnect: true       # connect when the configured agent registers
+      persistConnections: false # remember each session's last connection and rejoin it
       reconnectMs: 500        # initial reconnect delay (doubles to 10 s)
 ```
 
@@ -30,7 +31,7 @@ hub 需要路由的存储后端：挂载 `@deepseek-ai/dsh-storage`、一个后�
 - **Presence**：presence 存在当且仅当某条 WebSocket 存活。注册名在项目内唯一；同名后到的连接是新的 presence，不继承任何旧状态。Hub 重启清空全部 presence，消息历史则幸存。
 - **消息**：不可变，按 `messageId` 幂等（重试相同内容返回原消息；用相同 id 发不同内容会以 `MessageIdConflictError` 失败）。定向发送在接收时解析接收方的当前 presence，接收方不在场立即失败；项目广播冻结当前 presence 快照（排除发送者），绝不回填后来的加入者。`replyTo` 在同一项目历史内提供因果性。文本与附件共享 4 MiB 解码内容预算；每条消息最多八个附件，以 base64 传输（更小时使用 gzip）。
 - **投递**：面向发送者的内存内结果——`delivered` 证明接收方客户端已注入该消息，`failed` 是物化/注入错误，`disconnected` 是确认前关闭的 socket。
-- **Mesh 客户端**（`ctx.a2aMesh`）：每个已连接的 agent 拥有一条连接（项目 + 注册名）。入站消息按 hub 分配的序号串行推送，并注入所属 agent 的会话（空闲时作为后续回合，忙碌时作为纯上下文），附件物化到系统临时目录下。连接处于期望状态时，意外断开会自动退避重连；被拒绝的 claim（名字被占用、项目未知、协议不匹配）会停止期望该连接。`a2a/presence-changed` 事件宣告本机连接/断开；`a2a/delivery` 事件宣告投递结果。被销毁的 agent 会自动断开其 presence。
+- **Mesh 客户端**（`ctx.a2aMesh`）：每个已连接的 agent 拥有一条连接（项目 + 注册名）。入站消息按 hub 分配的序号串行推送，并注入所属 agent 的会话（空闲时作为后续回合，忙碌时作为纯上下文），附件物化到系统临时目录下。连接处于期望状态时，意外断开会自动退避重连；被拒绝的 claim（名字被占用、项目未知、协议不匹配）会停止期望该连接。`a2a/presence-changed` 事件宣告本机连接/断开；`a2a/delivery` 事件宣告投递结果。被销毁的 agent 会自动断开其 presence。开启 `persistConnections` 后，每次成功连接都会把 `agentId → (项目, 注册名)` 记录到 `a2a-connections` settings 命名空间，注册时带有记录的 agent 会重连到记录的项目与名字——这是 GUI 的路径（会话 id 动态、未配置静态 `agentId`）；显式断开会删除该记录。
 
 ## 工具与命令
 

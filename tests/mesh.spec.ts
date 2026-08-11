@@ -13,6 +13,7 @@ import { Context } from 'cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
+import SettingsLocal from '@deepseek-ai/dsh-settings-local'
 import { a2aHubDomainSpec } from '../src/hub/spec.ts'
 import { A2aHubRegistry } from '../src/hub/registry.ts'
 import { A2aHubMessages } from '../src/hub/messages.ts'
@@ -245,6 +246,79 @@ describe('A2aMeshService', () => {
       }, { timeout: 5_000 })
     } finally {
       await ctx.fiber.dispose()
+    }
+  })
+
+  it('persists per-session connections and rejoins them on registration', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'a2a-mesh-'))
+    try {
+      const { ctx, server, hubUrl, registry } = await harness()
+      try {
+        await registry.createProject('mesh')
+        const settingsFile = join(root, 'settings.yaml')
+
+        // First lifetime: connecting records the session's connection.
+        // The mesh and settings ride plugin fibers so the restart below can
+        // dispose exactly them: `isolate()` creates no fiber of its own, so
+        // disposing the isolated context's `fiber` would restart the whole
+        // harness root instead.
+        const agents = new Map([['agent-a', agentStub('agent-a', 'idle')]])
+        const firstCtx = ctx.isolate('a2aMesh').isolate('agents')
+        const firstSettingsFiber = await firstCtx.plugin(SettingsLocal, { path: settingsFile, watch: false })
+        firstCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
+        const firstFiber = await firstCtx.plugin(A2aMeshService, { hubUrl, project: 'main', persistConnections: true })
+        const first = firstCtx.a2aMesh
+        await first.connect('agent-a', 'mesh', 'api')
+        expect(await first.status('agent-a')).toMatchObject({ connected: true, project: 'mesh', name: 'api' })
+
+        // Simulated restart: the mesh fiber goes away without an explicit
+        // disconnect, so the persisted record survives.
+        await firstFiber.dispose()
+        await firstSettingsFiber.dispose()
+
+        // Second lifetime over the same settings file: the session rejoins
+        // its stored project and name when its agent registers.
+        const secondCtx = ctx.isolate('a2aMesh').isolate('agents')
+        await secondCtx.plugin(SettingsLocal, { path: settingsFile, watch: false })
+        secondCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
+        await secondCtx.plugin(A2aMeshService, { hubUrl, project: 'main', persistConnections: true })
+        const second = secondCtx.a2aMesh
+        secondCtx.emit('agent/created', { agent: { id: 'agent-a' } } as never)
+        await vi.waitFor(async () => {
+          const status = await second.status('agent-a')
+          if (!status.connected) throw new Error('session did not rejoin')
+          expect(status).toMatchObject({ project: 'mesh', name: 'api' })
+        }, { timeout: 5_000 })
+
+        // An explicit disconnect forgets the record: a later registration
+        // stays offline instead of rejoining.
+        await second.disconnect('agent-a')
+        secondCtx.emit('agent/created', { agent: { id: 'agent-a' } } as never)
+        expect(await second.status('agent-a')).toMatchObject({ connected: false })
+      } finally {
+        await server.close()
+        await ctx.fiber.dispose()
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not throw on agent/created while the connections document is empty', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'a2a-mesh-'))
+    try {
+      const ctx = new Context()
+      const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+      await meshCtx.plugin(SettingsLocal, { path: join(root, 'settings.yaml'), watch: false })
+      meshCtx.provide('agents', { get: () => undefined } as never)
+      await meshCtx.plugin(A2aMeshService, { project: 'main', persistConnections: true })
+      // A fresh settings document resolves `connections` to the schema default,
+      // so a registration with no stored record must not index an undefined
+      // key (it used to throw inside the agent/created listener).
+      expect(() => { meshCtx.emit('agent/created', { agent: { id: 'session-x' } } as never) }).not.toThrow()
+      await ctx.fiber.dispose()
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 
