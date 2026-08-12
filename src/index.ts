@@ -50,7 +50,7 @@ export { DEFAULT_PROJECT, ASYNC_REPLY_GUIDANCE } from './mesh.ts'
 export { snapshotAttachments, materializeAttachments } from './attachments.ts'
 export type { A2aAttachmentReference } from './attachments.ts'
 export { peerView } from './view.ts'
-export type { A2aPeerView } from './view.ts'
+export type { A2aPeerActivity, A2aPeerView } from './view.ts'
 export {
   encodeTextPayload,
   decodeTextPayload,

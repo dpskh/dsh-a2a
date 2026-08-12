@@ -15,6 +15,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { settingsNamespace, type SettingsScope } from '@deepseek-ai/dsh-settings'
+import { A2aActivityTracker } from './activity.ts'
 import { materializeAttachments, snapshotAttachments, type A2aAttachmentReference } from './attachments.ts'
 import { A2aError } from './error.ts'
 import { A2aHubClient, probeHub } from './hub/client.ts'
@@ -28,6 +29,7 @@ import type {
   A2aProject,
   A2aRealtimeMessage,
 } from './hub/types.ts'
+import type { A2aPeerActivity } from './view.ts'
 
 /** Browser-facing snapshot invalidation scope. */
 export type A2aChange =
@@ -131,6 +133,8 @@ interface Membership {
   desired: boolean
   reconnectTimer: ReturnType<typeof setTimeout> | undefined
   reconnectDelayMs: number
+  /** Conversation-activity ledger driving the graph animations. */
+  readonly activity: A2aActivityTracker
 }
 
 /** One agent's current status. */
@@ -147,6 +151,11 @@ export type A2aMeshStatus =
     readonly presenceId: string
     readonly peers: readonly A2aPeer[]
     readonly projects: readonly A2aProject[]
+    /** Local conversation activity: self plus per-peer (keyed by presence id). */
+    readonly activity: {
+      readonly self: A2aPeerActivity
+      readonly peers: Readonly<Record<string, A2aPeerActivity>>
+    }
   }
 
 /**
@@ -193,6 +202,7 @@ export class A2aMeshService extends Service {
         for (const membership of this.memberships.values()) {
           membership.desired = false
           this.clearReconnect(membership)
+          membership.activity.dispose()
         }
         await Promise.all(Array.from(this.memberships.values(), membership => this.closeConnection(membership)))
       }
@@ -253,6 +263,9 @@ export class A2aMeshService extends Service {
       desired: true,
       reconnectTimer: undefined,
       reconnectDelayMs: this.config.reconnectMs ?? 500,
+      activity: new A2aActivityTracker(() => {
+        this.ctx.emit('a2a/change', { scope: 'session', agentId: resolved })
+      }),
     }
     this.memberships.set(resolved, membership)
     try {
@@ -281,6 +294,7 @@ export class A2aMeshService extends Service {
     if (resolved !== undefined) this.memberships.delete(resolved)
     membership.desired = false
     this.clearReconnect(membership)
+    membership.activity.dispose()
     const presenceId = membership.connection?.self.presenceId
     await this.closeConnection(membership)
     if (presenceId !== undefined) {
@@ -325,7 +339,11 @@ export class A2aMeshService extends Service {
     replyTo?: string
     messageId?: string
   }): Promise<{ message: A2aMessageView; recipients: readonly string[] }> {
-    const connection = this.resolveConnection(options.from)
+    const membership = this.resolveMembership(options.from)
+    const connection = membership.connection
+    if (connection === undefined) {
+      throw new A2aError('not connected: run /a2a connect <project> --as <name> first', 'A2A_CLIENT_CONNECT')
+    }
     const encoded = await snapshotAttachments(options.attachments ?? [])
     const accepted = await connection.send({
       target: options.target,
@@ -334,6 +352,7 @@ export class A2aMeshService extends Service {
       ...(options.replyTo === undefined ? {} : { replyTo: options.replyTo }),
       ...(options.messageId === undefined ? {} : { messageId: options.messageId }),
     })
+    membership.activity.noteSent(accepted.recipients)
     return {
       message: this.decodeMessage(accepted.message),
       recipients: accepted.recipients,
@@ -370,13 +389,21 @@ export class A2aMeshService extends Service {
     }
     const [projects] = await Promise.all([(await this.hubClient()).listProjects()])
     const connection = membership.connection
+    const peers = connection.peers()
+    const agent = this.owningAgent(membership.agentId)
+    const peerActivities: Record<string, A2aPeerActivity> = {}
+    for (const peer of peers) peerActivities[peer.presenceId] = membership.activity.peerActivity(peer.name)
     return {
       connected: true,
       project: membership.project,
       name: membership.name,
       presenceId: connection.self.presenceId,
-      peers: connection.peers(),
+      peers,
       projects,
+      activity: {
+        self: membership.activity.selfActivity(agent?.status === 'running'),
+        peers: peerActivities,
+      },
     }
   }
 
@@ -426,9 +453,16 @@ export class A2aMeshService extends Service {
       const offCreated = this.ctx.root.on('agent/created', ({ agent }) => {
         this.handleAgentCreated(agent.id)
       })
+      // The local working indicator ends when the owning agent returns to
+      // idle; `agent/status` is agent-scoped and reaches this root listener
+      // through the scope chain (same shape as agent/created above).
+      const offStatus = this.ctx.root.on('agent/status', ({ agent, status }) => {
+        if (status === 'idle') this.memberships.get(agent.id)?.activity.noteIdle()
+      })
       return () => {
         offDisposed()
         offCreated()
+        offStatus()
       }
     })
   }
@@ -510,6 +544,7 @@ export class A2aMeshService extends Service {
             await this.deliverMessage(membership, raw)
           },
           onDelivery: (delivery) => {
+            membership.activity.noteDelivery(delivery.to, delivery.status === 'delivered')
             this.ctx.emit('a2a/delivery', delivery)
             this.ctx.logger.info(`a2a mesh: delivery ${delivery.status} to ${delivery.to} (${delivery.messageId})`)
           },
@@ -562,6 +597,7 @@ export class A2aMeshService extends Service {
       throw new Error(`a2a mesh: no live agent for presence "${membership.name}"`)
     }
     this.injectMessage(agent, view, references)
+    membership.activity.noteReceived(raw.from.name)
   }
 
   /** Schedule one membership's reconnect with backoff (idempotent). */
@@ -653,12 +689,21 @@ export class A2aMeshService extends Service {
     return undefined
   }
 
-  /** Resolve the connection of an agent that must be connected. */
-  private resolveConnection(fallback: string | undefined): A2aConnection {
+  /** Resolve the membership of an agent that must be connected. */
+  private resolveMembership(fallback: string | undefined): Membership {
     const resolved = this.resolveOptionalAgentId(fallback)
     const membership = resolved === undefined ? undefined : this.memberships.get(resolved)
-    const connection = membership?.connection
-    if (membership === undefined || connection === undefined) {
+    if (membership === undefined) {
+      throw new A2aError('not connected: run /a2a connect <project> --as <name> first', 'A2A_CLIENT_CONNECT')
+    }
+    return membership
+  }
+
+  /** Resolve the connection of an agent that must be connected. */
+  private resolveConnection(fallback: string | undefined): A2aConnection {
+    const membership = this.resolveMembership(fallback)
+    const connection = membership.connection
+    if (connection === undefined) {
       throw new A2aError('not connected: run /a2a connect <project> --as <name> first', 'A2A_CLIENT_CONNECT')
     }
     return connection
