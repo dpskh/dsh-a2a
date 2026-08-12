@@ -19,6 +19,7 @@ import { A2aHubRegistry } from '../src/hub/registry.ts'
 import { A2aHubMessages } from '../src/hub/messages.ts'
 import { A2aHubServer } from '../src/hub/server.ts'
 import { A2aMeshService } from '../src/mesh.ts'
+import type { A2aChange } from '../src/mesh.ts'
 
 /** Agent stub with observable delivery verbs. */
 function agentStub(id: string, status = 'idle') {
@@ -319,6 +320,82 @@ describe('A2aMeshService', () => {
       await ctx.fiber.dispose()
     } finally {
       await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('tracks conversation activity in the snapshot and a2a/change events', async () => {
+    const { ctx, server, hubUrl, registry } = await harness()
+    try {
+      await registry.createProject('mesh')
+      const agents = new Map([
+        ['agent-a', agentStub('agent-a', 'idle')],
+        ['agent-b', agentStub('agent-b', 'idle')],
+      ])
+      const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
+      meshCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
+      const mesh = new A2aMeshService(meshCtx, { hubUrl, project: 'mesh', reconnectMs: 30 })
+      const changes: A2aChange[] = []
+      meshCtx.on('a2a/change', change => changes.push(change))
+      const deliveries: unknown[] = []
+      meshCtx.on('a2a/delivery', delivery => deliveries.push(delivery))
+
+      await mesh.connect('agent-a', 'mesh', 'api')
+      await mesh.connect('agent-b', 'mesh', 'web')
+
+      // Idle baseline: every live presence reports idle.
+      const baseline = await mesh.status('agent-a')
+      if (!baseline.connected) throw new Error('expected a connected baseline')
+      expect(baseline.activity).toMatchObject({ self: 'idle' })
+      expect(Object.values(baseline.activity.peers)).toEqual(['idle'])
+      changes.length = 0
+
+      // A send makes both sides of the pair conversing.
+      await mesh.message({
+        from: 'agent-a',
+        target: { type: 'agent', name: 'web' },
+        text: 'let us talk',
+      })
+      const afterSend = await mesh.status('agent-a')
+      if (!afterSend.connected) throw new Error('expected a connected status')
+      const webPresence = afterSend.peers.find(peer => peer.name === 'web')!
+      expect(afterSend.activity).toMatchObject({ self: 'conversing' })
+      // The delivery ack may race the snapshot on a local hub: the peer is
+      // either still conversing or already working, never idle.
+      expect(['conversing', 'working']).toContain(afterSend.activity.peers[webPresence.presenceId])
+      expect(changes.filter(change => change.scope === 'session' && change.agentId === 'agent-a').length).toBeGreaterThanOrEqual(1)
+
+      // The delivery acknowledgment marks the recipient working.
+      await vi.waitFor(() => {
+        if (deliveries.length === 0) throw new Error('no delivery event yet')
+      }, { timeout: 5_000 })
+      const afterDelivery = await mesh.status('agent-a')
+      if (!afterDelivery.connected) throw new Error('expected a connected status')
+      expect(afterDelivery.activity.peers[webPresence.presenceId]).toBe('working')
+
+      // The receiver works while its agent runs on the inbound message.
+      await vi.waitFor(() => {
+        const agent = agents.get('agent-b')
+        if (agent === undefined || agent.followup.mock.calls.length === 0) {
+          throw new Error('agent-b has not received the message yet')
+        }
+      }, { timeout: 5_000 })
+      agents.get('agent-b')!.status = 'running'
+      const busyStatus = await mesh.status('agent-b')
+      if (!busyStatus.connected) throw new Error('expected a connected status')
+      const apiPresence = busyStatus.peers.find(peer => peer.name === 'api')!
+      expect(busyStatus.activity).toMatchObject({ self: 'working' })
+      expect(busyStatus.activity.peers[apiPresence.presenceId]).toBe('conversing')
+
+      // Idle ends the local working state; the pair keeps conversing.
+      agents.get('agent-b')!.status = 'idle'
+      meshCtx.emit('agent/status', { agent: { id: 'agent-b' }, status: 'idle' } as never)
+      const idleStatus = await mesh.status('agent-b')
+      if (!idleStatus.connected) throw new Error('expected a connected status')
+      expect(idleStatus.activity).toMatchObject({ self: 'conversing' })
+      expect(changes.filter(change => change.scope === 'session' && change.agentId === 'agent-b').length).toBeGreaterThanOrEqual(1)
+    } finally {
+      await server.close()
+      await ctx.fiber.dispose()
     }
   })
 

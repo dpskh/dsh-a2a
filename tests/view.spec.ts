@@ -15,13 +15,14 @@ function peer(overrides: Partial<A2aPeer> = {}): A2aPeer {
 }
 
 describe('peerView', () => {
-  it('projects a live peer with its presence id and project', () => {
-    expect(peerView(peer(), 'demo')).toEqual({
+  it('projects a live peer with its presence id, project, and activity', () => {
+    expect(peerView(peer(), 'demo', 'working')).toEqual({
       id: 'presence-web',
       name: 'web',
       transport: 'hub',
       target: 'demo',
       status: 'online',
+      activity: 'working',
     })
   })
 })
