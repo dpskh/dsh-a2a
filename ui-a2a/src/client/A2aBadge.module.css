@@ -1,0 +1,32 @@
+.badge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  padding: 4px 10px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.badge:hover,
+.badge.open,
+.badge:focus-visible {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.badge:focus-visible {
+  outline: 2px solid var(--dsw-static-deepseek-500);
+  outline-offset: 2px;
+}
+
+.name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
