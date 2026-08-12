@@ -17,6 +17,8 @@ const ORBIT_LIMIT = 6
 const CENTER = 50
 const ORBIT_X = 39
 const ORBIT_Y = 37
+/** Sideways push of one conversation edge (viewBox units, away from the center node). */
+const CONVERSATION_BULGE = 28
 
 /** Stable per-name accent class. */
 function tintClass(name: string): string {
@@ -28,8 +30,30 @@ function tintClass(name: string): string {
 
 /** Position one small-roster peer on the auxiliary orbit. */
 function nodePosition(index: number, count: number): { x: number; y: number } {
-  const angle = (index / count) * Math.PI * 2 - Math.PI / 2
+  // A two-peer roster places both nodes side by side above the project so
+  // the conversation edge between them arcs over open space instead of
+  // running behind the center node.
+  const angle = count === 2
+    ? (index === 0 ? -Math.PI * 3 / 4 : -Math.PI / 4)
+    : (index / count) * Math.PI * 2 - Math.PI / 2
   return { x: CENTER + Math.cos(angle) * ORBIT_X, y: CENTER + Math.sin(angle) * ORBIT_Y }
+}
+
+/** Quadratic control point arcing one conversation edge away from the center node. */
+function conversationEdge(from: { x: number; y: number }, to: { x: number; y: number }): string {
+  const midX = (from.x + to.x) / 2
+  const midY = (from.y + to.y) / 2
+  let perpX = -(to.y - from.y)
+  let perpY = to.x - from.x
+  const length = Math.hypot(perpX, perpY)
+  if (length === 0) return `M ${from.x} ${from.y} L ${to.x} ${to.y}`
+  perpX /= length
+  perpY /= length
+  const away = (midX - CENTER) * perpX + (midY - CENTER) * perpY >= 0 ? 1 : -1
+  const bulge = Math.min(CONVERSATION_BULGE, Math.hypot(to.x - from.x, to.y - from.y) / 2)
+  const cx = Math.min(97, Math.max(3, midX + perpX * away * bulge))
+  const cy = Math.min(97, Math.max(3, midY + perpY * away * bulge))
+  return `M ${from.x} ${from.y} Q ${cx} ${cy} ${to.x} ${to.y}`
 }
 
 /** Localize stable A2A RPC failures; unknown failures retain Host text. */
@@ -84,22 +108,38 @@ function Topology({ peers, project, t }: {
   if (peers.length > ORBIT_LIMIT) {
     return (
       <div className={css.peerGrid}>
-        {peers.map(peer => <div key={peer.id} className={css.gridPeer} title={peer.name}>{peer.name}{peer.id === peers[0]?.id && <span>{t('view.you')}</span>}</div>)}
+        {peers.map(peer => <div key={peer.id} className={css.gridPeer} data-activity={peer.activity} title={peer.name}>{peer.name}{peer.id === peers[0]?.id && <span>{t('view.you')}</span>}</div>)}
       </div>
     )
   }
+  const self = peers[0]
+  const positionOf = (index: number) => nodePosition(index, peers.length)
+  const selfPosition = positionOf(0)
+  // Every conversation in the local view involves self: draw one animated
+  // edge between self and each peer whose conversation is still alive.
+  const conversingEdges = peers
+    .map((peer, index) => ({ peer, index, position: positionOf(index) }))
+    .filter(({ peer }) => peer.id !== self?.id && peer.activity !== 'idle')
   return (
     <div className={css.canvas}>
       <svg className={css.edges} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
         {peers.map((peer, index) => {
-          const { x, y } = nodePosition(index, peers.length)
+          const { x, y } = positionOf(index)
           return <line key={peer.id} x1={CENTER} y1={CENTER} x2={x} y2={y} />
         })}
+        {conversingEdges.map(({ peer, position }) => (
+          <path key={peer.id} className={css.conversingEdge} d={conversationEdge(selfPosition, position)} />
+        ))}
       </svg>
       <div className={css.center} title={project}>{project}</div>
       {peers.map((peer, index) => {
-        const { x, y } = nodePosition(index, peers.length)
-        return <div key={peer.id} className={css.orbitPeer} style={{ left: `${x}%`, top: `${y}%` }} title={peer.name}>{peer.name}{peer.id === peers[0]?.id && <span>{t('view.you')}</span>}</div>
+        const { x, y } = positionOf(index)
+        return (
+          <div key={peer.id} className={css.orbitPeer} data-activity={peer.activity} style={{ left: `${x}%`, top: `${y}%` }} title={peer.name}>
+            <span className={css.peerName}>{peer.name}</span>
+            {peer.id === self?.id && <span className={css.peerYou}>{t('view.you')}</span>}
+          </div>
+        )
       })}
     </div>
   )
@@ -195,7 +235,7 @@ export function A2aView({ directory, t }: ConvViewProps & InjectFace<A2aViewInje
                         <div className={css.sectionHeader}><h2>{t('view.listTitle')}</h2><span>{t('view.rosterHelp')}</span></div>
                         {peers.length === 0
                           ? <p className={css.empty}>{t('view.emptyPeers')}</p>
-                          : <ul className={css.rows}>{peers.map(peer => <li key={peer.id} className={css.row}><span className={`${css.tint} ${css[tintClass(peer.name)] ?? ''}`} /><StateDot state="done" /><span className={css.rowName} title={peer.name}>{peer.name}</span>{peer.id === snapshot.self.id && <Pill>{t('view.you')}</Pill>}<span>{t('view.online')}</span></li>)}</ul>}
+                          : <ul className={css.rows}>{peers.map(peer => <li key={peer.id} className={css.row}><span className={`${css.tint} ${css[tintClass(peer.name)] ?? ''}`} /><span className={css.dotWrap} data-activity={peer.activity}><StateDot state="done" /></span><span className={css.rowName} title={peer.name}>{peer.name}</span>{peer.id === snapshot.self.id && <Pill>{t('view.you')}</Pill>}<span>{t('view.online')}</span></li>)}</ul>}
                       </section>
                       <section className={`${css.card} ${css.topology}`}>
                         <div className={css.sectionHeader}><h2>{t('view.graphTitle')}</h2><span>{t('view.graphHelp')}</span></div>

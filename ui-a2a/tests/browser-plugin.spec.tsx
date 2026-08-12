@@ -31,10 +31,10 @@ function ok<T>(value: T): RpcResponse<T> {
 function apiClient(initial: A2aSnapshot = {
   connected: true,
   project: 'demo',
-  self: { id: 'self-presence', name: 'self-main', transport: 'hub', target: 'demo', status: 'online' },
+  self: { id: 'self-presence', name: 'self-main', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' },
   peers: [
-    { id: 'p-1', name: 'reviewer', transport: 'hub', target: 'demo', status: 'online' },
-    { id: 'p-2', name: 'coder', transport: 'hub', target: 'demo', status: 'online' },
+    { id: 'p-1', name: 'reviewer', transport: 'hub', target: 'demo', status: 'online', activity: 'conversing' },
+    { id: 'p-2', name: 'coder', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' },
   ],
   projects: [{ name: 'demo', displayName: 'Demo', createdAt: 1 }],
 }): { api: IApiClient; snapshot: () => A2aSnapshot; calls: string[] } {
@@ -44,7 +44,7 @@ function apiClient(initial: A2aSnapshot = {
     snapshot: async () => { calls.push('snapshot'); return ok(snapshot) },
     connect: async ({ project, name }) => {
       calls.push(`connect:${project}/${name}`)
-      snapshot = { connected: true, project, self: { id: 'self-presence', name, transport: 'hub', target: project, status: 'online' }, peers: [], projects: snapshot.projects }
+      snapshot = { connected: true, project, self: { id: 'self-presence', name, transport: 'hub', target: project, status: 'online', activity: 'idle' }, peers: [], projects: snapshot.projects }
       return ok({ connected: true, name })
     },
     disconnect: async () => {
@@ -103,13 +103,38 @@ describe('A2A directory and page', () => {
       transport: 'hub' as const,
       target: 'demo',
       status: 'online' as const,
+      activity: 'idle' as const,
     }))
-    const unit = directory(apiClient({ connected: true, project: 'demo', self: { id: 'self-presence', name: 'self', transport: 'hub', target: 'demo', status: 'online' }, peers, projects: [] }))
+    const unit = directory(apiClient({ connected: true, project: 'demo', self: { id: 'self-presence', name: 'self', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' }, peers, projects: [] }))
     const { container } = render(<A2aView {...viewProps(unit.directory)} /> as never)
     await screen.findAllByText('peer-6')
     expect(container.querySelectorAll('svg line')).toHaveLength(0)
     expect(container.querySelectorAll('[class*="gridPeer"]')).toHaveLength(8)
   })
+
+  it('animates conversation activity: pair edges and per-node states', async () => {
+    const unit = directory(apiClient({
+      connected: true,
+      project: 'demo',
+      self: { id: 'self-presence', name: 'self-main', transport: 'hub', target: 'demo', status: 'online', activity: 'conversing' },
+      peers: [
+        { id: 'p-1', name: 'reviewer', transport: 'hub', target: 'demo', status: 'online', activity: 'working' },
+        { id: 'p-2', name: 'coder', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' },
+      ],
+      projects: [{ name: 'demo', createdAt: 1 }],
+    }))
+    const { container } = render(<A2aView {...viewProps(unit.directory)} /> as never)
+    await screen.findAllByText('reviewer')
+    // Only the peer with a live conversation pairs with self: one extra
+    // conversation edge beside the three star edges.
+    expect(container.querySelectorAll('svg path')).toHaveLength(1)
+    expect(container.querySelectorAll('svg line')).toHaveLength(3)
+    // Orbit nodes carry their state; the working and conversing states
+    // resolve through the roster rows as well.
+    expect(container.querySelectorAll('[data-activity="working"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-activity="conversing"]')).toHaveLength(2)
+  })
+
   it('connects from the top-aligned disconnected state with 32-character validation', async () => {
     const unit = directory(apiClient({ connected: false, peers: [], projects: [{ name: 'demo', createdAt: 1 }] }))
     render(<A2aView {...viewProps(unit.directory)} /> as never)
@@ -173,8 +198,13 @@ describe('A2A composer surfaces', () => {
   it('badge and panel consume the same directory state', async () => {
     const unit = directory()
     const store = composerStore()
-    render(<><A2aBadge {...badgeProps(unit.directory, store)} /><A2aPanel {...panelProps(unit.directory, store)} /></> as never)
+    const { container } = render(
+      <><A2aBadge {...badgeProps(unit.directory, store)} /><A2aPanel {...panelProps(unit.directory, store)} /></> as never,
+    )
     expect(await screen.findByText('self-main')).toBeTruthy()
+    // The identity dot mirrors the self activity from the snapshot.
+    const badge = container.querySelector('[aria-controls="a2a-identity-panel"]')
+    expect(badge?.querySelector('[data-activity="idle"]')).toBeTruthy()
     fireEvent.click(screen.getByText('self-main'))
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(screen.getByText('demo')).toBeTruthy()

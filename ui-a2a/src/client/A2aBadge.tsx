@@ -17,6 +17,7 @@ export function A2aBadge({ directory, useStore, actions, t }: BadgeProps) {
   }, [directory, state.status])
   const snapshot = state.snapshot
   const label = snapshot?.connected === true ? snapshot.self.name : t('badge.unset')
+  const activity = snapshot?.connected === true ? snapshot.self.activity : undefined
   return (
     <button
       ref={buttonRef}
@@ -31,7 +32,9 @@ export function A2aBadge({ directory, useStore, actions, t }: BadgeProps) {
         actions.togglePanel()
       }}
     >
-      <StateDot state={state.error !== null ? 'error' : snapshot?.connected === true ? 'done' : 'warning'} />
+      <span className={css.dotWrap} data-activity={activity}>
+        <StateDot state={state.error !== null ? 'error' : snapshot?.connected === true ? 'done' : 'warning'} />
+      </span>
       <span className={css.name}>{label}</span>
     </button>
   )
