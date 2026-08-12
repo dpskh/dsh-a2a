@@ -1,306 +1,268 @@
-/* A2A view: register-name list on the left, connection graph on the right.
-   Status dots share one visual language; graph edges and nodes grey out for
-   offline bindings. Pure CSS, no measurement. */
-
 .root {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   width: 100%;
   height: 100%;
   min-height: 0;
   box-sizing: border-box;
-  padding: 16px;
+  padding: 24px clamp(16px, 3vw, 36px) 32px;
   overflow: auto;
-  /* Elevated sheet: the scrollbar thumb takes the l2 elevation tokens. The
-     declaration sits on the scroller itself because this view is the elevated
-     surface (see ui-theme styles/scrollbar.css for the rebinding contract). */
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-.header {
+.header,
+.sectionHeader,
+.currentProject,
+.disconnectRow,
+.error {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 
+.header > div,
+.currentProject > div {
+  min-width: 0;
+}
+
 .title {
-  font-size: 14px;
-  font-weight: 600;
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
 }
 
-.summary {
-  flex: 1;
-  font-size: 11px;
+.subtitle,
+.sectionHeader > span,
+.currentProject span,
+.empty,
+.topologyEmpty {
+  margin: 4px 0 0;
   color: var(--dsw-alias-label-tertiary);
-}
-
-.refresh {
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  padding: 4px 10px;
   font-size: 12px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2);
-  cursor: pointer;
 }
 
-.refresh:hover {
-  border-color: var(--dsw-alias-border-l3);
-}
-
-.error {
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2);
-  overflow-wrap: anywhere;
-}
-
-/* Tab bar: Connect / Projects switch. */
 .tabs {
   display: flex;
   gap: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
 .tab {
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  padding: 4px 12px;
-  font-size: 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 8px 12px;
   color: var(--dsw-alias-label-tertiary);
-  background: var(--dsw-alias-bg-layer-1);
+  background: transparent;
   cursor: pointer;
-}
-
-.tab:hover {
-  border-color: var(--dsw-alias-border-l3);
 }
 
 .tabActive {
+  border-bottom-color: var(--dsw-static-deepseek-500);
   color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2);
-  border-color: var(--dsw-alias-border-l3);
 }
 
-/* Projects tab: current-project card, project list, create form. */
-.projects {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  overflow: auto;
+.tab:focus-visible,
+.orbitPeer:focus-visible {
+  outline: 2px solid var(--dsw-static-deepseek-500);
+  outline-offset: 2px;
 }
 
-.projectCard {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  box-sizing: border-box;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
+.live:empty {
+  display: none;
+}
+
+.error {
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  border-radius: 10px;
   padding: 10px 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.loading {
+  padding: 28px 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.panelBody {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+
+.onboarding {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 12px;
+  max-width: 680px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 14px;
+  padding: 20px;
   background: var(--dsw-alias-bg-layer-2);
 }
 
-.projectName {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.createRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.createRow .editInput {
-  flex: 1;
-}
-
-.placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1;
-  min-height: 0;
-  font-size: 13px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* Two-column body: fixed list, fluid graph. */
-.main {
-  display: flex;
-  gap: 16px;
-  flex: 1;
-  min-height: 0;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 300px;
-  flex: none;
-  min-height: 0;
-  box-sizing: border-box;
-}
-
-.listTitle,
-.graphTitle {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--dsw-alias-label-tertiary);
+.onboarding h2,
+.sectionHeader h2 {
   margin: 0;
+  font-size: 14px;
 }
 
-.rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.onboarding p {
+  margin: 6px 0 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.connectForm {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.field {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  overflow: auto;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
 }
 
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.stat,
+.card {
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: 12px;
   background: var(--dsw-alias-bg-layer-2);
 }
 
-/* Status dot: the shared visual language with the graph badges. */
-.dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dsw-alias-label-tertiary);
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
 }
 
-.dotonline {
-  background: var(--dsw-alias-state-success-primary);
+.stat > span {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-.dotstale {
-  background: var(--dsw-alias-state-warn-primary);
+.stat > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
 }
 
-.dotoffline {
-  background: var(--dsw-alias-label-tertiary);
+.overviewGrid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.15fr) minmax(320px, 0.85fr);
+  gap: 16px;
 }
 
-/* Live activity: the dot breathes while idle-online and pulses while
-   actively talking (lastActivityAt within the active window). */
-.dotIdle {
-  animation: dsh-a2a-breath 2.4s ease-in-out infinite;
+.card {
+  min-width: 0;
+  padding: 16px;
 }
 
-.dotActive {
-  animation: dsh-a2a-pulse 1.2s ease-in-out infinite;
+.rows,
+.projectRows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
 }
 
-@keyframes dsh-a2a-breath {
-  0%, 100% { transform: scale(1); opacity: 0.45; }
-  50% { transform: scale(1.15); opacity: 0.9; }
+.row,
+.projectRows li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  padding: 10px 12px;
+  background: var(--dsw-alias-bg-layer-1);
 }
 
-@keyframes dsh-a2a-pulse {
-  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 var(--dsw-alias-state-success-primary); }
-  50% { transform: scale(1.35); box-shadow: 0 0 0 4px transparent; }
+.row > span:last-child,
+.projectRows span,
+.projectRows p {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
 }
 
-.rowName {
+.rowName,
+.projectRows li > div {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
+}
+
+.rowName,
+.projectRows strong,
+.projectRows span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.rowMeta {
-  flex: none;
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.rowActions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.action {
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  padding: 2px 8px;
-  font-size: 11px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1);
-  cursor: pointer;
-}
-
-.action:hover {
-  border-color: var(--dsw-alias-border-l3);
-}
-
-.deletePrompt {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.editInput {
-  flex: 1;
-  min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 6px;
-  padding: 3px 6px;
-  font-size: 13px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-1);
-}
-
-.emptyBindings {
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary);
-  margin: 0;
-}
-
-/* The graph column: peers are absolutely positioned on percentage
-   coordinates, so the canvas owns a fixed minimum height. */
-.graph {
+.projectRows li > div {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
+  gap: 3px;
+}
+
+.projectRows p {
+  margin: 2px 0 0;
+  white-space: normal;
+}
+
+.tint {
+  width: 3px;
+  height: 18px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.tintGreen { background: var(--dsw-static-green-500); }
+.tintBlue { background: var(--dsw-static-blue-500); }
+.tintAmber { background: var(--dsw-static-amber-500); }
+.tintRed { background: var(--dsw-static-red-500); }
+.tintDeepseek { background: var(--dsw-static-deepseek-500); }
+
+.topology {
+  min-height: 330px;
 }
 
 .canvas {
   position: relative;
-  flex: 1;
-  min-height: 320px;
+  height: 270px;
+  margin-top: 10px;
 }
 
 .edges {
@@ -308,7 +270,6 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  pointer-events: none;
 }
 
 .edges line {
@@ -317,185 +278,111 @@
   vector-effect: non-scaling-stroke;
 }
 
-.edges .edgeOffline {
-  stroke-dasharray: 3 3;
-  opacity: 0.5;
+.center,
+.orbitPeer,
+.gridPeer {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12px;
+}
+
+.orbitPeer span,
+.gridPeer span {
+  display: block;
+  margin-top: 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
 }
 
 .center {
   position: absolute;
   left: 50%;
   top: 50%;
+  width: min(44%, 170px);
   transform: translate(-50%, -50%);
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: 200px;
-  box-sizing: border-box;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  padding: 14px 16px;
-  background: var(--dsw-alias-bg-layer-2);
-}
-
-.centerLabel {
-  font-size: 13px;
+  padding: 12px;
+  text-align: center;
   font-weight: 600;
 }
 
-.centerId {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* One node on the orbit; its center sits on the percentage coordinate
-   the edge targets, so the line appears to plug into the card. */
-.peer {
+.orbitPeer {
   position: absolute;
+  width: min(34%, 130px);
   transform: translate(-50%, -50%);
-  z-index: 1;
-  width: 300px;
-  max-width: 46%;
+  padding: 8px 10px;
+  text-align: center;
 }
 
-.peerOffline {
-  opacity: 0.55;
+.peerGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
 }
 
-.peerCard {
-  display: flex;
-  align-items: center;
+.gridPeer {
+  padding: 10px;
+}
+
+.topologyEmpty {
+  display: grid;
+  min-height: 230px;
+  place-items: center;
+}
+
+.disconnectRow {
+  justify-content: flex-end;
+}
+
+.currentProject strong {
+  display: block;
+  font-size: 15px;
+}
+
+.currentProject span {
+  display: block;
+}
+
+.createForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 10px;
-  min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: var(--dsw-alias-bg-layer-2);
+  margin-top: 14px;
 }
 
-.badge {
-  flex: none;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 4px;
-  padding: 1px 6px;
-  font-size: 10px;
-  text-transform: uppercase;
-  color: var(--dsw-alias-label-tertiary);
-}
+@media (max-width: 760px) {
+  .root {
+    padding: 16px 12px 24px;
+  }
 
-.peerName {
-  flex: none;
-  max-width: 40%;
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .stats,
+  .overviewGrid {
+    grid-template-columns: 1fr;
+  }
 
-.peerTarget {
-  flex: 1;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+  .topology {
+    display: none;
+  }
 
-.leave {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-primary);
-  background: var(--dsw-alias-bg-layer-2);
-  cursor: pointer;
-}
+  .connectForm,
+  .createForm {
+    grid-template-columns: 1fr;
+  }
 
-.leave:hover {
-  border-color: var(--dsw-alias-border-l3);
-}
+  .connectForm button,
+  .createForm button {
+    width: 100%;
+  }
 
-.statusonline {
-  color: var(--dsw-alias-label-primary);
-}
+  .header {
+    align-items: flex-start;
+  }
 
-.statusstale {
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.statusoffline {
-  opacity: 0.55;
-}
-
-/* Delivery animation: the dot flies from the sender's node to the
-   recipient's along the straight edge, then the recipient rings once.
-   The keyframes animate left/top (percentage coordinates of the orbit
-   canvas); the animation is one-shot on a 6px element, so the layout cost
-   is bounded. */
-.flyDot {
-  position: absolute;
-  z-index: 3;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-success-primary);
-  pointer-events: none;
-  animation: dsh-a2a-fly 0.4s ease-in-out forwards;
-}
-
-@keyframes dsh-a2a-fly {
-  from { left: var(--dsh-a2a-fly-x0); top: var(--dsh-a2a-fly-y0); }
-  to { left: var(--dsh-a2a-fly-x1); top: var(--dsh-a2a-fly-y1); }
-}
-
-.receiverRing {
-  position: absolute;
-  z-index: 2;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  border: 2px solid var(--dsw-alias-state-success-primary);
-  pointer-events: none;
-  animation: dsh-a2a-ring 0.3s ease-out forwards;
-}
-
-@keyframes dsh-a2a-ring {
-  from { transform: translate(-50%, -50%) scale(0.6); opacity: 0.9; }
-  to { transform: translate(-50%, -50%) scale(1.6); opacity: 0; }
-}
-
-/* Reduced-motion accessibility: all animation collapses to static state. */
-@media (prefers-reduced-motion: reduce) {
-  .dotIdle,
-  .dotActive,
-  .flyDot,
-  .receiverRing {
-    animation: none;
+  .onboarding {
+    padding: 16px;
   }
 }
-
-/* Stable per-name accent strip (hash palette, same color everywhere the
-   name appears). */
-.tint {
-  flex: none;
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--dsw-alias-label-tertiary);
-}
-
-.tintGreen { background: var(--dsw-static-green-500); }
-.tintBlue { background: var(--dsw-static-blue-500); }
-.tintAmber { background: var(--dsw-static-amber-500); }
-.tintRed { background: var(--dsw-static-red-500); }
-.tintDeepseek { background: var(--dsw-static-deepseek-500); }

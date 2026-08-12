@@ -24,6 +24,9 @@
       "path": "../../client/ui-slots"
     },
     {
+      "path": "../../client/ui-primitives"
+    },
+    {
       "path": "../../client/runtime"
     },
     {

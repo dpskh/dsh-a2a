@@ -2,18 +2,21 @@
 
 [English](README.md) | 中文
 
-Web GUI 的 A2A 管理界面（浏览器端部分）：mesh 标签页（一个 `conversation.view` 条目）在会话未在场时显示连接表单，否则显示实时成员清单——每个当前在线成员——与连接图并排，在线成员环绕分布。对话框旁有身份徽章（`conversation.input.left`）显示本会话注册名与实时圆点，其面板（`conversation.input.overlay`）经 `a2a.connect` 动词连接或断开会话的 presence。数据与动作走 host 网关的 `a2a` 域——`a2a.listPeers` / `a2a.connect` / `a2a.projectsList` / `a2a.projectCreate` / `a2a.disconnect`——经共享 api client 调用，因此本插件不持有 service、不设领域 store；wire 行形状来自 `@dpskh/a2a` 包 cordis-free 的 `./view` 出口（`A2aPeerView`）。`@dpskh/a2a` 的 node 半部拥有 seam、工具与 `/a2a` 命令面；本包的 node 半部只是一个惰性 loader 座位。
+基于 Host 网关的浏览器端 A2A 协作控制界面。按会话的目录持有唯一权威 `a2a.snapshot`，其中包含连接身份、实时成员清单与项目；概览页、项目页、输入框徽标与快捷面板共享这份状态。`host/a2a-changed` 只是失效信号：目录重新拉取快照，而不在浏览器重放 Hub 事件；连接重置时重新建立会话基线。浏览器绝不直接打开 Hub WebSocket。
 
-`/client` 的导出接口包括插件本体（`apply`/`inject`）与注入的 api client 面类型。
+概览页优先展示连接状态和实时成员清单。拓扑图只是辅助信息：最多六名 peer 使用轨道，更多成员改用不会重叠的网格；窄布局隐藏拓扑，保留成员清单。项目页列出 Hub 项目、创建项目，并连接或断开当前会话。Agent 名遵循 Hub 的 32 字符规则，项目名遵循 64 字符规则。输入框面板会适配锚点上方空间，并可通过 Escape 或点击外部关闭。
 
-## Model Experience
+`/client` 导出插件本体（`apply`/`inject`）。
 
-无：各视图只渲染 hub 状态，不产生任何模型可见内容。
+## 模型体验
+
+无，因为这些视图只渲染 Hub 状态，不产生模型可见内容。
 
 #### KV Cache 影响
 
 无。
 
-## 已知限制与延后工作
+## 已知限制与待办
 
-- **轮询式成员清单**——mesh 标签页与身份徽章按短轮询周期刷新；别处发生的 peer 变化会在一个轮询周期内出现。hub 到浏览器之间没有实时推送通道。
+- **没有历史或消息控制** —— 浏览器界面管理实时 presence 与项目；持久历史和发送仍由模型工具与 `/a2a` 命令负责。
+- **Host 中介刷新** —— 浏览器在 Host 失效通知和连接重置后重新拉取；它绝不直接消费 Hub WebSocket 事件。

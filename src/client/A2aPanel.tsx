@@ -1,139 +1,90 @@
-/**
- * A2A presence panel in `conversation.input.overlay`: the session's current
- * connection (project + roster name), a connect form when disconnected
- * (project and name claimed through the host `a2a.connect` verb), and a
- * disconnect action when connected. The overlay floats above the composer
- * (absolute, like the slash menu), so the panel never widens or pushes the
- * input. Renders nothing while collapsed; the badge controls visibility
- * through the session store.
- */
-
-import { useCallback, useState } from 'react'
-import type { PropsLocale, PropsRuntime, PropsStore, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+/** Composer-adjacent A2A quick connection panel. */
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button, Input, StateDot, useAnchoredMaxHeight } from '@deepseek-ai/dsh-client-ui-primitives'
+import { AGENT_NAME_RE, PROJECT_NAME_RE } from '@dpskh/a2a/view'
 import type { A2aViewInjected } from './A2aView.tsx'
-import type { createA2aSessionStore } from './stores.ts'
+import type { A2aComposerStore } from './stores.ts'
 import css from './A2aPanel.module.css'
 
-type PanelProps =
-  & PropsRuntime<'conversation.input.overlay'>
-  & InjectFace<A2aViewInjected>
-  & PropsStore<ReturnType<typeof createA2aSessionStore>>
-  & PropsLocale<'a2a'>
+type PanelProps = PropsRuntime<'conversation.input.overlay'> & InjectFace<A2aViewInjected> & PropsStore<A2aComposerStore> & PropsLocale<'a2a'>
 
-/** Maximum name length (mirrors the hub name rule). */
-const MAX_NAME_LENGTH = 64
-
-export function A2aPanel({
-  sessionId, api, useStore, actions, t,
-}: PanelProps) {
+export function A2aPanel({ directory, useStore, actions, t }: PanelProps) {
   const panelOpen = useStore(state => state.panelOpen)
-  const connected = useStore(state => state.connected)
-  const name = useStore(state => state.name)
-  const project = useStore(state => state.project)
-  const [projectDraft, setProjectDraft] = useState('')
-  const [nameDraft, setNameDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  /** Connect under the typed project and name; on success re-resolve the presence. */
-  const connect = useCallback(async () => {
-    const projectName = projectDraft.trim()
-    const rosterName = nameDraft.trim()
-    if (
-      projectName.length === 0
-      || rosterName.length === 0
-      || projectName.length > MAX_NAME_LENGTH
-      || rosterName.length > MAX_NAME_LENGTH
-    ) {
-      setError(t('panel.invalidName'))
-      return
-    }
-    setBusy(true)
-    const response = await api.a2a.connect({ sessionId, project: projectName, name: rosterName })
-    setBusy(false)
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    setProjectDraft('')
-    setNameDraft('')
-    const peersResponse = await api.a2a.listPeers({ sessionId })
-    if (peersResponse.result.ok) {
-      const value = peersResponse.result.value
-      actions.setPresence({
-        connected: value.connected,
-        name: value.name ?? null,
-        project: value.project ?? null,
+  const state = useSyncExternalStore(directory.subscribe, directory.getSnapshot)
+  const [project, setProject] = useState('')
+  const [name, setName] = useState('')
+  const panelRef = useRef<HTMLDivElement>(null)
+  const firstInput = useRef<HTMLInputElement>(null)
+  const maxHeight = useAnchoredMaxHeight(panelRef, 420, state)
+  const snapshot = state.snapshot
+  const connected = snapshot?.connected === true
+  const close = useCallback((restoreFocus = false) => {
+    actions.setPanelOpen(false)
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLButtonElement>('[aria-controls="a2a-identity-panel"]')?.focus()
       })
     }
-  }, [api, sessionId, actions, projectDraft, nameDraft, t])
+  }, [actions])
 
-  /** Disconnect the session's presence. */
-  const disconnect = useCallback(async () => {
-    setBusy(true)
-    const response = await api.a2a.disconnect({ sessionId })
-    setBusy(false)
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
+  useEffect(() => {
+    if (!panelOpen) return
+    const onPointerDown = (event: PointerEvent): void => {
+      if (panelRef.current !== null && event.target instanceof Node && panelRef.current.contains(event.target)) return
+      close(true)
     }
-    setError(null)
-    actions.setPresence({ connected: false, name: null, project: null })
-  }, [api, sessionId, actions])
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      close(true)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [close, panelOpen])
+
+  useEffect(() => {
+    if (panelOpen) (connected ? panelRef.current?.querySelector<HTMLButtonElement>('button') : firstInput.current)?.focus()
+  }, [connected, panelOpen])
+
+  const connect = useCallback(async () => {
+    const projectName = project.trim()
+    const rosterName = name.trim()
+    if (!PROJECT_NAME_RE.test(projectName) || !AGENT_NAME_RE.test(rosterName)) return
+    if (await directory.connect(projectName, rosterName)) {
+      setProject('')
+      setName('')
+    }
+  }, [directory, name, project])
 
   if (!panelOpen) return null
 
+  const busy = state.status === 'mutating'
   return (
-    <div className={css.panel}>
-      <div className={css.row}>
-        <span className={css.current} title={connected ? `${project ?? ''}/${name ?? ''}` : undefined}>
-          {connected
-            ? t('panel.connected', { project: project ?? '', name: name ?? '' })
-            : t('panel.unset')}
-        </span>
+    <div id="a2a-identity-panel" ref={panelRef} className={css.panel} style={{ maxHeight }} role="dialog" aria-modal="false" aria-label={t('panel.title')}>
+      <div className={css.heading}>
+        <StateDot state={state.error !== null ? 'error' : connected ? 'done' : 'warning'} />
+        <div>
+          <strong>{snapshot?.connected === true ? snapshot.self.name : t('panel.unset')}</strong>
+          <span>{snapshot?.connected === true ? snapshot.project : t('panel.hint')}</span>
+        </div>
       </div>
       {connected
-        ? (
-          <div className={css.row}>
-            <button type="button" className={css.save} disabled={busy} onClick={() => { void disconnect() }}>
-              {t('panel.disconnect')}
-            </button>
-          </div>
-        )
+        ? <Button variant="outline" disabled={busy} onClick={() => { void directory.disconnect() }}>{t('panel.disconnect')}</Button>
         : (
-          <>
-            <div className={css.row}>
-              <input
-                className={css.input}
-                value={projectDraft}
-                maxLength={MAX_NAME_LENGTH}
-                placeholder={t('panel.project')}
-                onChange={(event) => { setProjectDraft(event.target.value) }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') void connect()
-                }}
-              />
-            </div>
-            <div className={css.row}>
-              <input
-                className={css.input}
-                value={nameDraft}
-                maxLength={MAX_NAME_LENGTH}
-                placeholder={t('panel.placeholder')}
-                onChange={(event) => { setNameDraft(event.target.value) }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') void connect()
-                }}
-              />
-              <button type="button" className={css.save} disabled={busy} onClick={() => { void connect() }}>
-                {t('panel.connect')}
-              </button>
-            </div>
-          </>
+          <div className={css.form} onKeyDown={(event) => {
+            if (event.key === 'Enter') { event.preventDefault(); void connect() }
+          }}>
+            <input ref={firstInput} className={css.input} value={project} maxLength={64} aria-label={t('form.project')} placeholder={t('panel.project')} onChange={(event) => { setProject(event.target.value) }} />
+            <Input value={name} maxLength={32} aria-label={t('form.name')} placeholder={t('panel.placeholder')} onChange={(event) => { setName(event.target.value) }} />
+            <Button variant="primary" disabled={busy || !PROJECT_NAME_RE.test(project.trim()) || !AGENT_NAME_RE.test(name.trim())} onClick={() => { void connect() }}>{t('panel.connect')}</Button>
+          </div>
         )}
-      {error !== null && <div className={css.error}>{error}</div>}
-      <p className={css.hint}>{t('panel.hint')}</p>
+      {state.error !== null && <div className={css.error} role="alert">{state.error.message}</div>}
     </div>
   )
 }

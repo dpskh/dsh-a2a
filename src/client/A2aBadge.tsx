@@ -1,71 +1,38 @@
-/**
- * A2A identity badge on `conversation.input.left`: the session's current
- * roster name with a live presence dot, toggling the settings panel. The
- * presence is resolved from the host `a2a.listPeers` domain method (which
- * reports the session's own connection) and shared through the session
- * store. The panel itself floats in the input overlay — the badge never
- * widens the input.
- */
-
-import { useCallback, useEffect, useState } from 'react'
-import type { PropsLocale, PropsRuntime, PropsStore, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
+/** Composer A2A status badge backed by the shared session directory. */
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
+import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { A2aViewInjected } from './A2aView.tsx'
-import type { createA2aSessionStore } from './stores.ts'
+import type { A2aComposerStore } from './stores.ts'
 import css from './A2aBadge.module.css'
 
-type BadgeProps =
-  & PropsRuntime<'conversation.input.left'>
-  & InjectFace<A2aViewInjected>
-  & PropsStore<ReturnType<typeof createA2aSessionStore>>
-  & PropsLocale<'a2a'>
+type BadgeProps = PropsRuntime<'conversation.input.left'> & InjectFace<A2aViewInjected> & PropsStore<A2aComposerStore> & PropsLocale<'a2a'>
 
-export function A2aBadge({
-  sessionId, api, useStore, actions, t,
-}: BadgeProps) {
-  const [error, setError] = useState(false)
-  const { panelOpen, name, connected } = useStore(state => state)
-
-  const refresh = useCallback(async () => {
-    const response = await api.a2a.listPeers({ sessionId })
-    if (!response.result.ok) {
-      setError(true)
-      return
-    }
-    setError(false)
-    const value = response.result.value
-    actions.setPresence({
-      connected: value.connected,
-      name: value.name ?? null,
-      project: value.project ?? null,
-    })
-  }, [api, sessionId, actions])
-
+export function A2aBadge({ directory, useStore, actions, t }: BadgeProps) {
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const state = useSyncExternalStore(directory.subscribe, directory.getSnapshot)
+  const panelOpen = useStore(current => current.panelOpen)
   useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  /** Toggle the panel and re-resolve the presence on the way out. */
-  const toggle = useCallback(() => {
-    actions.togglePanel()
-    void refresh()
-  }, [actions, refresh])
-
-  const label = name === null ? t('badge.unset') : name
+    if (state.status === 'idle') void directory.load()
+  }, [directory, state.status])
+  const snapshot = state.snapshot
+  const label = snapshot?.connected === true ? snapshot.self.name : t('badge.unset')
   return (
     <button
+      ref={buttonRef}
       type="button"
       className={`${css.badge} ${panelOpen ? css.open : ''}`}
-      onClick={toggle}
-      title={t('badge.title')}
+      aria-haspopup="dialog"
+      aria-expanded={panelOpen}
+      aria-controls="a2a-identity-panel"
+      title={snapshot?.connected === true ? t('badge.connectedTitle', { project: snapshot.project, name: snapshot.self.name }) : t('badge.title')}
+      onClick={() => {
+        if (panelOpen) buttonRef.current?.focus()
+        actions.togglePanel()
+      }}
     >
-      {/* v8 ignore start -- defensive: every presence state has a class */}
-      <span
-        className={`${css.dot} ${connected ? css.dotonline : css.dotoffline}`}
-        aria-hidden="true"
-      />
-      {/* v8 ignore stop */}
+      <StateDot state={state.error !== null ? 'error' : snapshot?.connected === true ? 'done' : 'warning'} />
       <span className={css.name}>{label}</span>
-      {error && <span className={css.errorDot} aria-hidden="true" />}
     </button>
   )
 }

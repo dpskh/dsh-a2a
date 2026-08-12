@@ -2,13 +2,15 @@
 
 English | [中文](README.zh.md)
 
-A2A management surface for the web GUI, browser half: the mesh tab (a `conversation.view` entry) shows a connect form when the session is not present, else the live roster — every currently online member — beside the connection graph with online members on the orbit. Beside the composer, an identity badge (`conversation.input.left`) shows the session's roster name with a live dot, and its panel (`conversation.input.overlay`) connects or disconnects the session's presence through the `a2a.connect` verb. Data and verbs ride the host gateway's `a2a` domain — `a2a.listPeers` / `a2a.connect` / `a2a.projectsList` / `a2a.projectCreate` / `a2a.disconnect` — through the shared api client, so the plugin owns no service and no domain store; the wire row shape comes from the `@dpskh/a2a` package's cordis-free `./view` outlet (`A2aPeerView`). The node half of `@dpskh/a2a` owns the seams, tools, and `/a2a` command surface; this package's node half is an inert loader seat.
+Browser A2A collaboration controls over the Host gateway. A per-session directory owns one authoritative `a2a.snapshot` containing connection identity, the live roster, and projects; the Overview page, Projects page, composer badge, and quick panel consume that same state. `host/a2a-changed` is an invalidation signal: the directory refetches the snapshot instead of replaying hub events, while connection reset re-baselines the session. The browser never opens a hub WebSocket.
 
-The `/client` export surface is the plugin body (`apply`/`inject`) and the injected api-client face type.
+The Overview page puts connection status and the live roster first. The topology is auxiliary: up to six peers use an orbit, larger rosters use a collision-free grid, and narrow layouts hide it in favor of the roster. The Projects page lists the Hub directory, creates projects, and connects or disconnects the session. Agent names follow the Hub's 32-character rule; project names follow its 64-character rule. The composer panel fits above its anchor and closes on Escape or outside interaction.
+
+The `/client` export is the plugin body (`apply`/`inject`).
 
 ## Model Experience
 
-None, as the views render hub state and produce no model-visible content.
+None, as these views render Hub state and produce no model-visible content.
 
 #### KV Cache effect
 
@@ -16,4 +18,5 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Polled roster** — the mesh tab and the identity badge refresh on a short poll cadence; a peer change made elsewhere appears within one poll interval. There is no live push channel from the hub to the browser.
+- **No history or messaging controls** — the browser surface manages live presence and projects; durable history and sends remain in the model tools and `/a2a` commands.
+- **Host-mediated refresh** — the browser refetches after Host invalidations and connection resets; it never consumes Hub WebSocket events directly.

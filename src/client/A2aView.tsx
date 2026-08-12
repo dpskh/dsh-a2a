@@ -1,405 +1,236 @@
-/**
- * A2A view: the live roster plus the connection graph, with a connect form
- * when the session is not present. The roster renders every currently
- * online member (presence = live socket); the graph shows online members on
- * the orbit around this session's project. Data and verbs ride the host a2a
- * domain (`a2a.listPeers` / `a2a.connect` / `a2a.disconnect`) through the
- * shared api client.
- */
-
-import { useCallback, useEffect, useState } from 'react'
+/** A2A collaboration overview and project management page. */
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { IApiClient } from '@deepseek-ai/dsh-host-apiproxy/client'
-// Type-only: the wire view shape, from the a2a package's cordis-free view
-// outlet (erased before the bundle purity gate).
-import type { A2aPeerView } from '@dpskh/a2a/view'
+import { Button, Input, Pill, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { A2aPeerView, RpcError } from '@deepseek-ai/dsh-client-connection/client'
+import { AGENT_NAME_RE, PROJECT_NAME_RE } from '@dpskh/a2a/view'
+import type { A2aDirectory } from './directory.ts'
 import css from './A2aView.module.css'
 
-/** Business face injected into the A2A view: the shared api client. */
+/** Business face injected into every A2A surface. */
 export interface A2aViewInjected {
-  readonly api: IApiClient
+  readonly directory: A2aDirectory
 }
 
-/** One hub project as the projects tab renders it. */
-interface ProjectRow {
-  readonly name: string
-  readonly displayName?: string
-  readonly createdAt: number
-}
+const ORBIT_LIMIT = 6
+const CENTER = 50
+const ORBIT_X = 39
+const ORBIT_Y = 37
 
-/** Center of the graph in percent-of-container coordinates (the SVG viewBox). */
-const CENTER_X = 50
-const CENTER_Y = 50
-/** Ellipse radii (percent) on which peer nodes sit around the center. */
-const ORBIT_X = 41
-const ORBIT_Y = 43
-/** Graph refresh cadence. */
-const POLL_MS = 2_000
-
-/** Stable per-name accent: one of the palette entries, by name hash. */
-const PALETTE = [
-  'tintGreen', 'tintBlue', 'tintAmber', 'tintRed', 'tintDeepseek',
-] as const
-
-/** Pick a stable palette class for a roster name. */
+/** Stable per-name accent class. */
 function tintClass(name: string): string {
+  const palette = ['tintGreen', 'tintBlue', 'tintAmber', 'tintRed', 'tintDeepseek'] as const
   let hash = 7
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  /* v8 ignore next 1 -- defensive: the modulo always lands in the palette */
-  return PALETTE[hash % PALETTE.length] ?? PALETTE[0]
+  return palette[hash % palette.length] ?? palette[0]
 }
 
-/**
- * One node's position on the orbit, starting above the center and spreading
- * clockwise evenly.
- * @param index - the node's index.
- * @param count - the number of nodes.
- * @returns the percent coordinates of the node center.
- */
+/** Position one small-roster peer on the auxiliary orbit. */
 function nodePosition(index: number, count: number): { x: number; y: number } {
   const angle = (index / count) * Math.PI * 2 - Math.PI / 2
-  return {
-    x: CENTER_X + Math.cos(angle) * ORBIT_X,
-    y: CENTER_Y + Math.sin(angle) * ORBIT_Y,
+  return { x: CENTER + Math.cos(angle) * ORBIT_X, y: CENTER + Math.sin(angle) * ORBIT_Y }
+}
+
+/** Localize stable A2A RPC failures; unknown failures retain Host text. */
+function errorText(error: RpcError, t: PropsLocale<'a2a'>['t']): string {
+  switch (error.code) {
+    case 'a2a-name-in-use': return t('error.nameInUse', error.details)
+    case 'a2a-project-not-found': return t('error.projectNotFound', error.details)
+    case 'a2a-project-conflict': return t('error.projectConflict', error.details)
+    case 'a2a-invalid-name': return t(error.details.field === 'project' ? 'error.invalidProject' : 'error.invalidAgent')
+    case 'a2a-unavailable': return t('error.unavailable')
+    default: return error.message
   }
 }
 
-export function A2aView({
-  sessionId, api, t,
-}: ConvViewProps & InjectFace<A2aViewInjected> & PropsLocale<'a2a'>) {
-  const [connected, setConnected] = useState(false)
-  const [project, setProject] = useState<string | undefined>(undefined)
-  const [name, setName] = useState<string | undefined>(undefined)
-  const [peers, setPeers] = useState<readonly A2aPeerView[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [tab, setTab] = useState<'connect' | 'projects'>('connect')
-  const [projects, setProjects] = useState<readonly ProjectRow[]>([])
+/** Shared connect fields used by the overview and Projects tab. */
+function ConnectForm({ directory, t }: A2aViewInjected & PropsLocale<'a2a'>) {
+  const [project, setProject] = useState('')
+  const [name, setName] = useState('')
+  const state = useSyncExternalStore(directory.subscribe, directory.getSnapshot)
+  const connect = useCallback(async () => {
+    const projectName = project.trim()
+    const rosterName = name.trim()
+    if (!PROJECT_NAME_RE.test(projectName) || !AGENT_NAME_RE.test(rosterName)) return
+    if (await directory.connect(projectName, rosterName)) {
+      setProject('')
+      setName('')
+    }
+  }, [directory, name, project])
+  return (
+    <div className={css.connectForm}>
+      <label className={css.field}>
+        <span>{t('form.project')}</span>
+        <Input value={project} maxLength={64} aria-label={t('form.project')} placeholder={t('view.projectPlaceholder')} onChange={(event) => { setProject(event.target.value) }} />
+      </label>
+      <label className={css.field}>
+        <span>{t('form.name')}</span>
+        <Input value={name} maxLength={32} aria-label={t('form.name')} placeholder={t('view.namePlaceholder')} onChange={(event) => { setName(event.target.value) }} />
+      </label>
+      <Button variant="primary" disabled={state.status === 'mutating' || !PROJECT_NAME_RE.test(project.trim()) || !AGENT_NAME_RE.test(name.trim())} onClick={() => { void connect() }}>
+        {state.status === 'mutating' ? t('view.connecting') : t('view.connect')}
+      </Button>
+    </div>
+  )
+}
+
+/** Auxiliary topology: orbit for small rosters, collision-free grid otherwise. */
+function Topology({ peers, project, t }: {
+  peers: readonly A2aPeerView[]
+  project: string
+} & PropsLocale<'a2a'>) {
+  if (peers.length === 0) return <div className={css.topologyEmpty}>{t('view.topologyEmpty')}</div>
+  if (peers.length > ORBIT_LIMIT) {
+    return (
+      <div className={css.peerGrid}>
+        {peers.map(peer => <div key={peer.id} className={css.gridPeer} title={peer.name}>{peer.name}{peer.id === peers[0]?.id && <span>{t('view.you')}</span>}</div>)}
+      </div>
+    )
+  }
+  return (
+    <div className={css.canvas}>
+      <svg className={css.edges} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        {peers.map((peer, index) => {
+          const { x, y } = nodePosition(index, peers.length)
+          return <line key={peer.id} x1={CENTER} y1={CENTER} x2={x} y2={y} />
+        })}
+      </svg>
+      <div className={css.center} title={project}>{project}</div>
+      {peers.map((peer, index) => {
+        const { x, y } = nodePosition(index, peers.length)
+        return <div key={peer.id} className={css.orbitPeer} style={{ left: `${x}%`, top: `${y}%` }} title={peer.name}>{peer.name}{peer.id === peers[0]?.id && <span>{t('view.you')}</span>}</div>
+      })}
+    </div>
+  )
+}
+
+export function A2aView({ directory, t }: ConvViewProps & InjectFace<A2aViewInjected> & PropsLocale<'a2a'>) {
+  const state = useSyncExternalStore(directory.subscribe, directory.getSnapshot)
+  const [tab, setTab] = useState<'overview' | 'projects'>('overview')
   const [newProjectName, setNewProjectName] = useState('')
   const [newProjectDisplay, setNewProjectDisplay] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [connectProject, setConnectProject] = useState('')
-  const [connectName, setConnectName] = useState('')
-  const [connecting, setConnecting] = useState(false)
-
-  const refresh = useCallback(async () => {
-    const response = await api.a2a.listPeers({ sessionId })
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    const value = response.result.value
-    setConnected(value.connected)
-    setProject(value.project)
-    setName(value.name)
-    setPeers(value.peers)
-    setLoaded(true)
-  }, [api, sessionId])
+  const overviewTab = useRef<HTMLButtonElement>(null)
+  const projectsTab = useRef<HTMLButtonElement>(null)
+  const tabId = useId()
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (state.status === 'idle') void directory.load()
+  }, [directory, state.status])
 
-  // Live poll: keeps the roster current (presence = live socket).
-  useEffect(() => {
-    /* v8 ignore next 2 -- real-clock timer callback: the poll cadence is seconds,
-       far beyond test boundaries; the covered refresh() is what it calls */
-    const timer = setInterval(() => { void refresh() }, POLL_MS)
-    return () => { clearInterval(timer) }
-  }, [refresh])
-
-  const disconnect = useCallback(async () => {
-    const response = await api.a2a.disconnect({ sessionId })
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    setConnected(false)
-    setProject(undefined)
-    setName(undefined)
-    setPeers([])
-  }, [api, sessionId])
-
-  /** Connect this session's presence to a project under a roster name. */
-  const connect = useCallback(async () => {
-    const projectName = connectProject.trim()
-    const rosterName = connectName.trim()
-    if (projectName.length === 0 || rosterName.length === 0) {
-      setError(t('projects.invalidName'))
-      return
-    }
-    setConnecting(true)
-    const response = await api.a2a.connect({ sessionId, project: projectName, name: rosterName })
-    setConnecting(false)
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    setConnectProject('')
-    setConnectName('')
-    await refresh()
-  }, [api, sessionId, connectProject, connectName, refresh, t])
-
-  /** Refresh the hub project list (the projects tab). */
-  const refreshProjects = useCallback(async () => {
-    const response = await api.a2a.projectsList({})
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    setProjects(response.result.value.projects)
-  }, [api])
-
-  /** Switch tabs, loading the project list on first visit. */
-  const switchTab = useCallback((next: 'connect' | 'projects') => {
+  const switchTab = useCallback((next: 'overview' | 'projects', focus = false) => {
     setTab(next)
-    if (next === 'projects') void refreshProjects()
-  }, [refreshProjects])
+    if (focus) requestAnimationFrame(() => { (next === 'overview' ? overviewTab : projectsTab).current?.focus() })
+  }, [])
 
-  /** Create one project, then refresh the list. */
   const createProject = useCallback(async () => {
-    const nameValue = newProjectName.trim()
-    if (nameValue.length === 0) {
-      setError(t('projects.invalidName'))
-      return
+    const name = newProjectName.trim()
+    const displayName = newProjectDisplay.trim()
+    if (!PROJECT_NAME_RE.test(name)) return
+    if (await directory.createProject(name, displayName === '' ? undefined : displayName) !== null) {
+      setNewProjectName('')
+      setNewProjectDisplay('')
     }
-    setCreating(true)
-    const display = newProjectDisplay.trim()
-    const response = await api.a2a.projectCreate({
-      name: nameValue,
-      ...(display.length === 0 ? {} : { displayName: display }),
-    })
-    setCreating(false)
-    if (!response.result.ok) {
-      setError(response.result.error.message)
-      return
-    }
-    setError(null)
-    setNewProjectName('')
-    setNewProjectDisplay('')
-    await refreshProjects()
-  }, [api, newProjectName, newProjectDisplay, refreshProjects, t])
+  }, [directory, newProjectDisplay, newProjectName])
 
-  const onlineCount = peers.length
-  const allNodes = peers
+  const snapshot = state.snapshot
+  const connected = snapshot?.connected === true
+  const peers = connected ? [snapshot.self, ...snapshot.peers] : []
+  const projects = snapshot?.projects ?? []
+  const busy = state.status === 'mutating'
+  const error = state.error === null ? null : errorText(state.error, t)
 
   return (
     <div className={css.root}>
-      <div className={css.header}>
-        <span className={css.title}>{t('view.title')}</span>
-        <span className={css.summary}>
-          {t('view.onlineCount', { online: String(onlineCount) })}
-        </span>
-        <button type="button" className={css.refresh} onClick={() => { void refresh() }}>
-          {t('view.refresh')}
-        </button>
+      <header className={css.header}>
+        <div>
+          <h1 className={css.title}>{t('view.title')}</h1>
+          <p className={css.subtitle}>{connected ? t('view.connectedAs', { project: snapshot.project, name: snapshot.self.name }) : t('view.subtitle')}</p>
+        </div>
+        <Button variant="outline" size="sm" disabled={state.status === 'loading'} onClick={() => { void directory.load() }}>{t('view.refresh')}</Button>
+      </header>
+
+      <div className={css.tabs} role="tablist" aria-label={t('view.title')} onKeyDown={(event) => {
+        const next = event.key === 'Home'
+          ? 'overview'
+          : event.key === 'End'
+            ? 'projects'
+            : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+              ? tab === 'overview' ? 'projects' : 'overview'
+              : null
+        if (next === null) return
+        event.preventDefault()
+        switchTab(next, true)
+      }}>
+        <button ref={overviewTab} tabIndex={tab === 'overview' ? 0 : -1} type="button" role="tab" id={`${tabId}-overview-tab`} aria-controls={`${tabId}-overview-panel`} aria-selected={tab === 'overview'} className={`${css.tab} ${tab === 'overview' ? css.tabActive : ''}`} onClick={() => { switchTab('overview') }}>{t('view.tabOverview')}</button>
+        <button ref={projectsTab} tabIndex={tab === 'projects' ? 0 : -1} type="button" role="tab" id={`${tabId}-projects-tab`} aria-controls={`${tabId}-projects-panel`} aria-selected={tab === 'projects'} className={`${css.tab} ${tab === 'projects' ? css.tabActive : ''}`} onClick={() => { switchTab('projects') }}>{t('view.tabProjects')}</button>
       </div>
-      <div className={css.tabs} role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'connect'}
-          className={`${css.tab} ${tab === 'connect' ? css.tabActive : ''}`}
-          onClick={() => { switchTab('connect') }}
-        >
-          {t('view.tabConnect')}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'projects'}
-          className={`${css.tab} ${tab === 'projects' ? css.tabActive : ''}`}
-          onClick={() => { switchTab('projects') }}
-        >
-          {t('view.tabProjects')}
-        </button>
+
+      <div className={css.live} aria-live="polite">
+        {error !== null && <div className={css.error}><span>{error}</span><Button size="sm" onClick={() => { directory.clearError(); void directory.load() }}>{t('view.retry')}</Button></div>}
       </div>
-      {error !== null && <div className={css.error}>{error}</div>}
-      {!loaded
-        ? <div className={css.placeholder}>{t('view.loading')}</div>
-        : tab === 'projects'
+
+      {snapshot === null && state.status === 'loading'
+        ? <div className={css.loading}>{t('view.loading')}</div>
+        : tab === 'overview'
           ? (
-            <div className={css.projects}>
-              <section className={css.projectCard}>
-                <h2 className={css.listTitle}>{t('projects.current')}</h2>
-                {connected
-                  ? (
-                    <>
-                      <span className={css.projectName}>{project ?? sessionId}</span>
-                      <button type="button" className={css.action} onClick={() => { void disconnect() }}>
-                        {t('view.disconnect')}
-                      </button>
-                    </>
-                  )
-                  : (
-                    <>
-                      <span className={css.projectName}>{t('projects.notJoined')}</span>
-                      <div className={css.createRow}>
-                        <input
-                          className={css.editInput}
-                          value={connectProject}
-                          placeholder={t('view.projectPlaceholder')}
-                          onChange={(event) => { setConnectProject(event.target.value) }}
-                        />
-                        <input
-                          className={css.editInput}
-                          value={connectName}
-                          placeholder={t('view.namePlaceholder')}
-                          onChange={(event) => { setConnectName(event.target.value) }}
-                        />
-                        <button type="button" className={css.action} disabled={connecting} onClick={() => { void connect() }}>
-                          {t('projects.join')}
-                        </button>
-                      </div>
-                    </>
-                  )}
-              </section>
-              <section>
-                <h2 className={css.listTitle}>{t('projects.listTitle')}</h2>
-                {projects.length === 0
-                  ? <p className={css.emptyBindings}>{t('projects.empty')}</p>
-                  : (
-                    <ul className={css.rows}>
-                      {projects.map(projectRow => (
-                        <li key={projectRow.name} className={css.row}>
-                          <span className={css.rowName}>{projectRow.displayName ?? projectRow.name}</span>
-                          <span className={css.rowMeta}>{projectRow.name}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-              </section>
-              <section>
-                <h2 className={css.listTitle}>{t('projects.createTitle')}</h2>
-                <div className={css.createRow}>
-                  <input
-                    className={css.editInput}
-                    value={newProjectName}
-                    placeholder={t('projects.namePlaceholder')}
-                    onChange={(event) => { setNewProjectName(event.target.value) }}
-                  />
-                  <input
-                    className={css.editInput}
-                    value={newProjectDisplay}
-                    placeholder={t('projects.displayPlaceholder')}
-                    onChange={(event) => { setNewProjectDisplay(event.target.value) }}
-                  />
-                  <button type="button" className={css.action} disabled={creating} onClick={() => { void createProject() }}>
-                    {t('projects.create')}
-                  </button>
-                </div>
-              </section>
-            </div>
-          )
-          : !connected
-            ? (
-              <div className={css.placeholder}>
-                <div>{t('view.empty')}</div>
-                <div className={css.createRow}>
-                  <input
-                    className={css.editInput}
-                    value={connectProject}
-                    placeholder={t('view.projectPlaceholder')}
-                    onChange={(event) => { setConnectProject(event.target.value) }}
-                  />
-                  <input
-                    className={css.editInput}
-                    value={connectName}
-                    placeholder={t('view.namePlaceholder')}
-                    onChange={(event) => { setConnectName(event.target.value) }}
-                  />
-                  <button type="button" className={css.action} disabled={connecting} onClick={() => { void connect() }}>
-                    {t('view.connect')}
-                  </button>
-                </div>
-              </div>
-            )
-            : (
-              <div className={css.main}>
-                <section className={css.list} aria-label={t('view.listTitle')}>
-                  <h2 className={css.listTitle}>{t('view.listTitle')}</h2>
-                  <p className={css.summary}>{t('view.connectedAs', { project: project ?? '', name: name ?? '' })}</p>
-                  {allNodes.length === 0
-                    ? <p className={css.emptyBindings}>{t('view.emptyPeers')}</p>
-                    : (
-                      <ul className={css.rows}>
-                        {allNodes.map(row => (
-                          <li key={row.id} className={css.row}>
-                            {/* v8 ignore start -- defensive: every wire status has a class */}
-                            <span className={`${css.tint} ${css[tintClass(row.name)] ?? ''}`} aria-hidden="true" />
-                            <span className={`${css.dot} ${css.dotOnline ?? ''}`} aria-hidden="true" />
-                            {/* v8 ignore stop */}
-                            <span className={css.rowName} title={row.name}>{row.name}</span>
-                            <span className={css.rowMeta}>{t('view.online')}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                </section>
-                <section className={css.graph} aria-label={t('view.graphTitle')}>
-                  <h2 className={css.graphTitle}>{t('view.graphTitle')}</h2>
-                  <div className={css.canvas}>
-                    <svg
-                      className={css.edges}
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                    >
-                      {allNodes.map((node, index, all) => {
-                        const { x, y } = nodePosition(index, all.length)
-                        return (
-                          <line
-                            key={node.id}
-                            x1={CENTER_X}
-                            y1={CENTER_Y}
-                            x2={x}
-                            y2={y}
-                          />
-                        )
-                      })}
-                    </svg>
-                    <div className={css.center}>
-                      <span className={css.centerLabel}>{t('view.self')}</span>
-                      {/* v8 ignore start -- defensive: connected listings always carry the project */}
-                      <span className={css.centerId} title={project}>{project ?? sessionId}</span>
-                      {/* v8 ignore stop */}
+            <main id={`${tabId}-overview-panel`} role="tabpanel" aria-labelledby={`${tabId}-overview-tab`} className={css.panelBody}>
+              {!connected
+                ? (
+                  <section className={css.onboarding}>
+                    <StateDot state="warning" size={12} />
+                    <div><h2>{t('view.disconnectedTitle')}</h2><p>{t('view.disconnectedBody')}</p></div>
+                    <ConnectForm directory={directory} t={t} />
+                  </section>
+                )
+                : (
+                  <>
+                    <section className={css.stats}>
+                      <div className={css.stat}><span>{t('view.connection')}</span><strong><StateDot state="done" />{t('view.connected')}</strong></div>
+                      <div className={css.stat}><span>{t('projects.current')}</span><strong title={snapshot.project}>{snapshot.project}</strong></div>
+                      <div className={css.stat}><span>{t('view.listTitle')}</span><strong>{t('view.onlineCount', { online: String(peers.length) })}</strong></div>
+                    </section>
+                    <div className={css.overviewGrid}>
+                      <section className={css.card}>
+                        <div className={css.sectionHeader}><h2>{t('view.listTitle')}</h2><span>{t('view.rosterHelp')}</span></div>
+                        {peers.length === 0
+                          ? <p className={css.empty}>{t('view.emptyPeers')}</p>
+                          : <ul className={css.rows}>{peers.map(peer => <li key={peer.id} className={css.row}><span className={`${css.tint} ${css[tintClass(peer.name)] ?? ''}`} /><StateDot state="done" /><span className={css.rowName} title={peer.name}>{peer.name}</span>{peer.id === snapshot.self.id && <Pill>{t('view.you')}</Pill>}<span>{t('view.online')}</span></li>)}</ul>}
+                      </section>
+                      <section className={`${css.card} ${css.topology}`}>
+                        <div className={css.sectionHeader}><h2>{t('view.graphTitle')}</h2><span>{t('view.graphHelp')}</span></div>
+                        <Topology peers={peers} project={snapshot.project} t={t} />
+                      </section>
                     </div>
-                    {allNodes.map((node, index, all) => {
-                      const { x, y } = nodePosition(index, all.length)
-                      return (
-                        <div
-                          key={node.id}
-                          className={css.peer}
-                          style={{ left: `${x}%`, top: `${y}%` }}
-                        >
-                          <div className={css.peerCard}>
-                            {/* v8 ignore start -- defensive: every wire status has a class */}
-                            <span className={`${css.badge} ${css.statusonline ?? ''}`}>
-                              {node.status}
-                            </span>
-                            {/* v8 ignore stop */}
-                            <span className={css.peerName} title={`${node.name} · ${node.status}`}>{node.name}</span>
-                            <span className={css.peerTarget}>{t('view.online')}</span>
-                          </div>
-                        </div>
-                      )
-                    })}
-                    <button
-                      type="button"
-                      className={css.leave}
-                      onClick={() => { void disconnect() }}
-                    >
-                      {t('view.disconnect')}
-                    </button>
-                  </div>
-                </section>
-              </div>
-            )}
+                    <div className={css.disconnectRow}><Button variant="outline" disabled={busy} onClick={() => { void directory.disconnect() }}>{t('view.disconnect')}</Button></div>
+                  </>
+                )}
+            </main>
+          )
+          : (
+            <main id={`${tabId}-projects-panel`} role="tabpanel" aria-labelledby={`${tabId}-projects-tab`} className={css.panelBody}>
+              <section className={css.card}>
+                <div className={css.sectionHeader}><h2>{t('projects.current')}</h2></div>
+                {connected
+                  ? <div className={css.currentProject}><div><strong>{snapshot.project}</strong><span>{t('view.connectedAs', { project: snapshot.project, name: snapshot.self.name })}</span></div><Button size="sm" variant="outline" disabled={busy} onClick={() => { void directory.disconnect() }}>{t('view.disconnect')}</Button></div>
+                  : <ConnectForm directory={directory} t={t} />}
+              </section>
+              <section className={css.card}>
+                <div className={css.sectionHeader}><h2>{t('projects.listTitle')}</h2><span>{t('projects.count', { count: String(projects.length) })}</span></div>
+                {projects.length === 0
+                  ? <p className={css.empty}>{t('projects.empty')}</p>
+                  : <ul className={css.projectRows}>{projects.map(project => <li key={project.name}><div><strong>{project.displayName ?? project.name}</strong>{project.displayName !== undefined && <span>{project.name}</span>}{project.description !== undefined && <p>{project.description}</p>}</div>{connected && project.name === snapshot.project && <Pill active>{t('projects.active')}</Pill>}</li>)}</ul>}
+              </section>
+              <section className={css.card}>
+                <div className={css.sectionHeader}><h2>{t('projects.createTitle')}</h2><span>{t('projects.createHelp')}</span></div>
+                <div className={css.createForm}>
+                  <Input value={newProjectName} maxLength={64} aria-label={t('projects.nameLabel')} placeholder={t('projects.namePlaceholder')} onChange={(event) => { setNewProjectName(event.target.value) }} />
+                  <Input value={newProjectDisplay} aria-label={t('projects.displayLabel')} placeholder={t('projects.displayPlaceholder')} onChange={(event) => { setNewProjectDisplay(event.target.value) }} />
+                  <Button variant="primary" disabled={busy || !PROJECT_NAME_RE.test(newProjectName.trim())} onClick={() => { void createProject() }}>{t('projects.create')}</Button>
+                </div>
+              </section>
+            </main>
+          )}
     </div>
   )
 }
