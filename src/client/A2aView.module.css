@@ -273,13 +273,26 @@
 }
 
 .edges line {
-  stroke: var(--dsw-alias-line-secondary);
+  stroke: var(--dsw-alias-border-l3);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
 
+.conversingEdge {
+  fill: none;
+  stroke: var(--dsw-static-deepseek-500);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  animation: dsh-a2a-breathe-opacity 1.6s ease-in-out infinite;
+}
+
+@keyframes dsh-a2a-breathe-opacity {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
 .center,
-.orbitPeer,
 .gridPeer {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -290,7 +303,28 @@
   font-size: 12px;
 }
 
-.orbitPeer span,
+/* Orbit nodes keep overflow visible so the working ring can extend outside. */
+.orbitPeer {
+  position: absolute;
+  box-sizing: border-box;
+  width: min(34%, 130px);
+  transform: translate(-50%, -50%);
+  padding: 8px 10px;
+  text-align: center;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 9px;
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12px;
+}
+
+.peerName {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.peerYou,
 .gridPeer span {
   display: block;
   margin-top: 2px;
@@ -308,13 +342,88 @@
   text-align: center;
   font-weight: 600;
 }
+/* Conversation activity: a breathing glow while the pair converses, a
+   spinning ring while the node works on a received conversation. */
+.orbitPeer[data-activity='conversing'] {
+  border-color: color-mix(in srgb, var(--dsw-static-deepseek-500) 45%, transparent);
+  animation: dsh-a2a-breathe 1.6s ease-in-out infinite;
+}
 
-.orbitPeer {
+.orbitPeer[data-activity='working'] {
+  border-color: color-mix(in srgb, var(--dsw-static-deepseek-500) 55%, transparent);
+}
+
+.orbitPeer[data-activity='working']::after {
+  content: '';
   position: absolute;
-  width: min(34%, 130px);
-  transform: translate(-50%, -50%);
-  padding: 8px 10px;
-  text-align: center;
+  inset: -6px;
+  border: 2px solid var(--dsw-alias-border-l2);
+  border-top-color: var(--dsw-static-deepseek-500);
+  border-radius: 12px;
+  animation: dsh-a2a-spin 0.9s linear infinite;
+}
+
+@keyframes dsh-a2a-breathe {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsw-static-deepseek-500) 25%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 16px 4px color-mix(in srgb, var(--dsw-static-deepseek-500) 40%, transparent);
+  }
+}
+
+@keyframes dsh-a2a-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* The roster and badge dot: same activity language around the live dot. */
+.dotWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.dotWrap[data-activity='conversing']::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid color-mix(in srgb, var(--dsw-static-deepseek-500) 60%, transparent);
+  border-radius: 50%;
+  animation: dsh-a2a-breathe-ring 1.6s ease-in-out infinite;
+}
+
+.dotWrap[data-activity='working']::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--dsw-alias-border-l2);
+  border-top-color: var(--dsw-static-deepseek-500);
+  border-radius: 50%;
+  animation: dsh-a2a-spin 0.8s linear infinite;
+}
+
+@keyframes dsh-a2a-breathe-ring {
+  0%, 100% { opacity: 0.3; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.gridPeer[data-activity='conversing'] {
+  border-color: color-mix(in srgb, var(--dsw-static-deepseek-500) 45%, transparent);
+  animation: dsh-a2a-breathe 1.6s ease-in-out infinite;
+}
+
+.gridPeer[data-activity='working'] {
+  border-color: color-mix(in srgb, var(--dsw-static-deepseek-500) 55%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversingEdge,
+  .orbitPeer[data-activity],
+  .orbitPeer[data-activity]::after,
+  .dotWrap[data-activity]::after,
+  .gridPeer[data-activity] {
+    animation: none;
+  }
 }
 
 .peerGrid {
