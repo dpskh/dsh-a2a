@@ -155,6 +155,7 @@ describe('a2a composition', () => {
     const mesh = ctx.get('a2aMesh') as A2aMeshService
     const status = await mesh.connect('agent-a')
     expect(status.connected).toBe(true)
+    if (!status.connected) throw new Error('expected a live mesh connection')
     expect(status.project).toBe('mesh')
     await mesh.disconnect()
     await ctx.fiber.dispose()

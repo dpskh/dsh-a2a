@@ -29,6 +29,11 @@ import type {
   A2aRealtimeMessage,
 } from './hub/types.ts'
 
+/** Browser-facing snapshot invalidation scope. */
+export type A2aChange =
+  | { readonly scope: 'session'; readonly agentId: string }
+  | { readonly scope: 'all' }
+
 declare module 'cordis' {
   interface Events {
     /**
@@ -44,6 +49,12 @@ declare module 'cordis' {
       presenceId: string
       joined: boolean
     }): void
+    /**
+     * An A2A status view became stale.
+     * @param change - one owning session, or every session after a project change.
+     * @mode emit
+     */
+    'a2a/change'(change: A2aChange): void
     /**
      * A delivery outcome for one of this workspace's sends.
      * @param payload - the delivery event as reported by the hub.
@@ -123,14 +134,20 @@ interface Membership {
 }
 
 /** One agent's current status. */
-export interface A2aMeshStatus {
-  readonly connected: boolean
-  readonly project?: string
-  readonly name?: string
-  readonly presenceId?: string
-  readonly peers: readonly A2aPeer[]
-  readonly projects: readonly A2aProject[]
-}
+export type A2aMeshStatus =
+  | {
+    readonly connected: false
+    readonly peers: readonly []
+    readonly projects: readonly A2aProject[]
+  }
+  | {
+    readonly connected: true
+    readonly project: string
+    readonly name: string
+    readonly presenceId: string
+    readonly peers: readonly A2aPeer[]
+    readonly projects: readonly A2aProject[]
+  }
 
 /**
  * The mesh client. Presence and delivery ride the hub over one WebSocket
@@ -278,6 +295,7 @@ export class A2aMeshService extends Service {
     if (this.config.persistConnections) {
       await this.forgetConnection(membership.agentId)
     }
+    this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
     return true
   }
 
@@ -369,7 +387,9 @@ export class A2aMeshService extends Service {
    * @returns the created project.
    */
   async createProject(name: string, meta: { displayName?: string; description?: string; createdByCwd?: string } = {}): Promise<A2aProject> {
-    return (await this.hubClient()).createProject(name, meta)
+    const project = await (await this.hubClient()).createProject(name, meta)
+    this.ctx.emit('a2a/change', { scope: 'all' })
+    return project
   }
 
   /**
@@ -478,13 +498,12 @@ export class A2aMeshService extends Service {
         project: membership.project,
         name: membership.name,
         events: {
-          // Roster changes are observable through peers()/a2a_peers; the
-          // presence-changed event covers only LOCAL presences (see the
-          // invariant companion), so peer events stay diagnostic logs.
           onPresenceJoined: (peer) => {
+            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
             this.ctx.logger.info(`a2a mesh: peer joined ${membership.project}/${peer.name}`)
           },
           onPresenceLeft: (peer, reason) => {
+            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
             this.ctx.logger.info(`a2a mesh: peer left ${membership.project}/${peer.name} (${reason})`)
           },
           onMessage: async (raw) => {
@@ -500,6 +519,7 @@ export class A2aMeshService extends Service {
           onClose: ({ manual }) => {
             if (this.memberships.get(membership.agentId) !== membership) return
             membership.connection = undefined
+            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
             if (manual || !membership.desired) return
             this.ctx.logger.warn(`a2a mesh: connection lost for "${membership.name}"; reconnecting`)
             this.scheduleReconnect(membership)
@@ -507,22 +527,21 @@ export class A2aMeshService extends Service {
         },
       })
     } catch (error) {
-      if (this.memberships.get(membership.agentId) === membership) {
-        // A rejected claim (name in use, unknown project, protocol
-        // mismatch) is not transient: stop wanting the connection.
-        const message = error instanceof Error ? error.message : String(error)
-        if (message.includes('name_in_use') || message.includes('protocol')) {
-          membership.desired = false
-        }
+      if (
+        this.memberships.get(membership.agentId) === membership
+        && error instanceof A2aError
+        && ['A2A_NAME_IN_USE', 'A2A_UNKNOWN_PROJECT', 'A2A_PROTOCOL_MISMATCH'].includes(error.code)
+      ) {
+        membership.desired = false
       }
       throw error
     }
     if (this.memberships.get(membership.agentId) !== membership) {
-      // The membership was disconnected while the handshake was in flight.
       void connection.close()
       return
     }
     membership.connection = connection
+    this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
     membership.reconnectDelayMs = this.config.reconnectMs ?? 500
     const self = connection.self
     this.ctx.emit('a2a/presence-changed', {

@@ -8,6 +8,7 @@
 
 import type { A2aPeer } from './hub/types.ts'
 
+export { AGENT_NAME_RE, PROJECT_NAME_RE } from './hub/message-ref.ts'
 /** Wire view of one mesh peer for the connection graph. */
 export interface A2aPeerView {
   /** Graph node id: the presence id (unique per live connection). */
