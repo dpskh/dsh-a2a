@@ -40,9 +40,9 @@ hub 需要路由的存储后端：挂载 `@deepseek-ai/dsh-storage`、一个后�
 - `a2a_history` —— 使用 `before`、`after`、`limit` 或 `from` 回顾更早的项目消息（仅限过往上下文）。
 - `/a2a hub`、`/a2a project create|list|delete`、`/a2a connect <project> [--as <name>]`、`/a2a disconnect`、`/a2a status`、`/a2a peers`、`/a2a history [--before <ref>] [--after <ref>] [--limit <n>] [--from <name>]`、`/a2a help`。
 
-## Web 连接图
+## Web 协作控制界面
 
-Web GUI 的 A2A 页签（`@dpskh/ui-a2a`，一个 `conversation.view` 入口）是 mesh 管理界面，含两个页签：**连接**（会话未在场时显示连接表单，否则显示实时成员清单与连接图——在线成员分布在轨道上）与**项目**（hub 项目列表、创建项目表单，以及所配置项目的连接/断开卡片）。输入框旁的身份徽章（`conversation.input.left`）显示会话的注册名与实时圆点，其面板悬浮于输入框上方（`conversation.input.overlay`，绝对定位——绝不撑宽或推移输入框），通过 `a2a.connect` 动词连接/断开。一切均为 host 网关 `a2a` 域（`a2a.listPeers` / `a2a.connect` / `a2a.projectsList` / `a2a.projectCreate` / `a2a.disconnect`）的纯消费者；线行形状位于本包的 cordis-free `./view` 出口（`A2aPeerView`），客户端代码可在不加载 host 插件的情况下导入。
+`@dpskh/ui-a2a` 按会话消费一份 Host `a2a.snapshot`：连接身份、实时成员清单和项目。本地或远端成员变化会发出 `host/a2a-changed`；浏览器重新拉取快照，使概览页、项目页、徽标与快捷面板共享同一个状态源。成员清单是主要视图；辅助拓扑在最多六名 peer 时使用轨道，超过后改用网格，并在窄布局隐藏。浏览器绝不连接 Hub WebSocket。
 
 ## 信任模型
 
@@ -50,7 +50,7 @@ mesh 假定完全可信的私有网络：hub 端点不认证调用者，调用�
 
 ## 模型体验
 
-直接通过 `a2a_*` 工具与 `/a2a` 命令将项目成员 id、消息引用与连接结果投影进对话；以及通过注入的入站信封（每条已投递消息一条 "a2a" 来源的后续/上下文消息，格式为 `[a2a message] ref=… from=… project=…`，附附件路径）。
+间接地，通过 `a2a_*` 工具、`/a2a` 命令与注入的入站信封，项目成员 id、消息引用、连接结果和已投递消息可以进入对话。
 
 #### KV 缓存影响
 

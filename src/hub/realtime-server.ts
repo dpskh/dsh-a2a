@@ -203,10 +203,17 @@ export class A2aRealtimeHub {
       if (typeof frame.project !== 'string' || typeof frame.name !== 'string') {
         throw new Error('project and name are required')
       }
-      if (!this.getProject(frame.project)) {
-        throw new Error(`unknown project: ${frame.project}`)
+      const project = this.getProject(frame.project)
+      if (!project) {
+        this.send(socket, {
+          type: 'error',
+          code: 'unknown_project',
+          message: `unknown project: ${frame.project}`,
+        })
+        socket.close(1008, 'unknown_project')
+        return
       }
-      const { self, peers } = this.presences.claim(frame.project, frame.name, socket)
+      const { self, peers } = this.presences.claim(project.name, frame.name, socket)
       this.send(socket, {
         type: 'claimed',
         protocolVersion: A2A_PROTOCOL_VERSION,

@@ -134,6 +134,7 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
         const project = positional[1]
         if (project === undefined) return { kind: 'error', text: 'usage: /a2a connect <project> [--as <name>]' }
         const status = await mesh.connect(agentId, project, flagValue(flags, 'as'))
+        if (!status.connected) throw new Error('a2a connect resolved without a live presence')
         return {
           kind: 'success',
           text: `Connected to ${status.project} as ${status.name}\n${status.peers.length === 0 ? 'No other Agents.' : status.peers.map(peer => peer.name).join('\n')}`,

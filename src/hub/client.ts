@@ -128,7 +128,12 @@ export class A2aHubClient {
     }
     const envelope = await response.json() as WireEnvelope
     if (envelope.error !== undefined) {
-      throw new A2aError(envelope.error.message, 'A2A_REGISTRY')
+      const code = envelope.error.code === 'project-conflict'
+        ? 'A2A_PROJECT_CONFLICT'
+        : envelope.error.code === 'bad-request'
+          ? 'A2A_BAD_REQUEST'
+          : 'A2A_REGISTRY'
+      throw new A2aError(envelope.error.message, code)
     }
     if (envelope.result === undefined) {
       throw new A2aError(`hub route ${method} answered without a result`, 'A2A_HTTP_TRANSPORT')

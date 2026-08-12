@@ -8,6 +8,7 @@
  */
 
 import WebSocket, { type RawData } from 'ws'
+import { A2aError, type A2aErrorCode } from '../error.ts'
 import { encodeTextPayload } from './payload.ts'
 import {
   A2A_PROTOCOL_VERSION,
@@ -38,6 +39,18 @@ function deliveryFailureMessage(error: unknown): string {
     .subarray(0, 512)
     .toString('utf8')
     .replace(/\uFFFD$/, '')
+}
+
+/** Map a realtime error frame onto the seam's stable error vocabulary. */
+function connectionError(code: string, message: string): A2aError {
+  const mapped: A2aErrorCode = code === 'protocol_mismatch'
+    ? 'A2A_PROTOCOL_MISMATCH'
+    : code === 'name_in_use'
+      ? 'A2A_NAME_IN_USE'
+      : code === 'unknown_project'
+        ? 'A2A_UNKNOWN_PROJECT'
+        : 'A2A_CLAIM_REJECTED'
+  return new A2aError(message, mapped)
 }
 
 /** Connection event callbacks. */
@@ -237,7 +250,7 @@ export class A2aConnection {
         return
       }
       case 'error': {
-        const failure = new Error(`${frame.code}: ${frame.message}`)
+        const failure = connectionError(frame.code, frame.message)
         if (frame.requestId) {
           const pending = this.pending.get(frame.requestId)
           if (pending) {

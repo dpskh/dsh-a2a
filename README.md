@@ -40,9 +40,9 @@ The hub needs a routed storage backend: mount `@deepseek-ai/dsh-storage`, a back
 - `a2a_history` — review earlier project messages using `before`, `after`, `limit`, or `from` (past context only).
 - `/a2a hub`, `/a2a project create|list|delete`, `/a2a connect <project> [--as <name>]`, `/a2a disconnect`, `/a2a status`, `/a2a peers`, `/a2a history [--before <ref>] [--after <ref>] [--limit <n>] [--from <name>]`, `/a2a help`.
 
-## Web connection graph
+## Web collaboration controls
 
-The web GUI's A2A tab (`@dpskh/ui-a2a`, a `conversation.view` entry) is the mesh management surface with two tabs: **Connect** (a connect form when the session is not present, else the live roster and the connection graph with online members on the orbit) and **Projects** (the hub project list, a create-project form, and a connect/disconnect card for the configured project). Beside the composer, an identity badge (`conversation.input.left`) shows the session's roster name with a live dot, and its panel floats above the input (`conversation.input.overlay`, absolute — it never widens or pushes the composer) to connect/disconnect through the `a2a.connect` verb. Everything is a pure consumer of the host gateway's `a2a` domain (`a2a.listPeers` / `a2a.connect` / `a2a.projectsList` / `a2a.projectCreate` / `a2a.disconnect`); the wire row shape lives in this package's cordis-free `./view` outlet (`A2aPeerView`), importable by client code without pulling the host plugin.
+`@dpskh/ui-a2a` consumes one Host `a2a.snapshot` per session: connection identity, the live roster, and projects. Local and remote roster changes emit `host/a2a-changed`; the browser refetches the snapshot so its Overview page, Projects page, badge, and quick panel stay on one state source. The roster is primary; the auxiliary topology uses an orbit for up to six peers and a grid above that threshold, and hides on narrow layouts. The browser never connects to the Hub WebSocket.
 
 ## Trust model
 
@@ -50,7 +50,7 @@ The mesh assumes a fully trusted private network: hub endpoints do not authentic
 
 ## Model Experience
 
-Directly, through the `a2a_*` tools and the `/a2a` command, which project member ids, message refs, and join outcomes project into the conversation, and through the injected inbound envelopes (an "a2a" sourced follow-up/context message per delivered message, formatted as `[a2a message] ref=… from=… project=…` with attachment paths).
+Indirectly, through the `a2a_*` tools, the `/a2a` command, and injected inbound envelopes: project member ids, message refs, join outcomes, and delivered messages can enter the conversation.
 
 #### KV Cache effect
 
