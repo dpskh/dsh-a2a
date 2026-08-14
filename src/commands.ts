@@ -6,7 +6,7 @@
  * @module @dpskh/a2a/commands
  */
 
-import type { Context } from 'cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import type { A2aMeshService } from './mesh.ts'
 import { materializeAttachments, type A2aAttachmentReference } from './attachments.ts'
 

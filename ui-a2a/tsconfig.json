@@ -1,39 +1,8 @@
 {
-  "extends": "../../../tsconfig.base.client.json",
+  "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "lib/types"
   },
-  "include": [
-    "src"
-  ],
-  "references": [
-    {
-      "path": "../../../vendor/cordis"
-    },
-    {
-      "path": "../../support/invariants"
-    },
-    {
-      "path": "../a2a"
-    },
-    {
-      "path": "../../client/ui-conversation"
-    },
-    {
-      "path": "../../client/ui-slots"
-    },
-    {
-      "path": "../../client/ui-primitives"
-    },
-    {
-      "path": "../../client/runtime"
-    },
-    {
-      "path": "../../client/connection"
-    },
-    {
-      "path": "../../client/locale"
-    }
-  ]
+  "include": ["src"]
 }

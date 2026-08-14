@@ -3,16 +3,17 @@
  * and composer panel. Host invalidations trigger one refresh; generation
  * tracking prevents stale requests from overwriting a newer mutation.
  */
-import type {
-  A2aProjectView, A2aSnapshot, IApiClient, RpcError, RpcResponse, SessionId,
-} from '@deepseek-ai/dsh-client-connection/client'
+import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import type {
+  A2aApiClient, A2aApiError, A2aApiResult, A2aProjectView, A2aSnapshot,
+} from '../api.ts'
 
 /** Shared A2A state rendered by every browser surface. */
 export interface A2aDirectoryState {
   snapshot: A2aSnapshot | null
   status: 'idle' | 'loading' | 'ready' | 'mutating' | 'error'
-  error: RpcError | null
+  error: A2aApiError | null
 }
 
 /** One session's A2A controller. */
@@ -27,6 +28,7 @@ export class A2aDirectory {
   private generation = 0
   private disposed = false
   private refreshQueued = false
+  private watchAbort: AbortController | undefined
 
   /** React-compatible subscription without exposing an unbound store method. */
   readonly subscribe = (listener: () => void): (() => void) => this.store.subscribe(listener)
@@ -35,11 +37,11 @@ export class A2aDirectory {
   readonly getSnapshot = (): A2aDirectoryState => this.store.getSnapshot()
 
   /**
-   * @param a2a - host A2A gateway.
+   * @param a2a - typed A2A client over public Connection RPC.
    * @param sessionId - owning session.
    */
   constructor(
-    private readonly a2a: IApiClient['a2a'],
+    private readonly a2a: A2aApiClient,
     private readonly sessionId: SessionId,
   ) {}
 
@@ -50,7 +52,7 @@ export class A2aDirectory {
       state.status = state.snapshot === null ? 'loading' : 'ready'
       state.error = null
     })
-    const { result } = await this.a2a.snapshot({ sessionId: this.sessionId })
+    const result = await this.a2a.snapshot({ sessionId: this.sessionId })
     if (this.disposed || generation !== this.generation) return
     if (!result.ok) {
       this.store.update((state) => {
@@ -64,6 +66,7 @@ export class A2aDirectory {
       state.status = 'ready'
       state.error = null
     })
+    this.armWatch(result.value.revision)
   }
 
   /** Coalesce one Host invalidation into one authoritative refresh. */
@@ -104,8 +107,10 @@ export class A2aDirectory {
    */
   async createProject(name: string, displayName?: string): Promise<A2aProjectView | null> {
     const generation = ++this.generation
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
     this.store.update((state) => { state.status = 'mutating'; state.error = null })
-    const { result } = await this.a2a.projectCreate({
+    const result = await this.a2a.projectCreate({
       name,
       ...(displayName === undefined ? {} : { displayName }),
     })
@@ -134,6 +139,8 @@ export class A2aDirectory {
   /** Host generation reset: discard stale state and re-baseline. */
   resetConnected(): void {
     if (this.disposed) return
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
     ++this.generation
     this.refreshQueued = false
     this.store.update((state) => {
@@ -147,16 +154,36 @@ export class A2aDirectory {
   /** Scope teardown prevents late responses from writing. */
   dispose(): void {
     this.refreshQueued = false
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
     this.disposed = true
     ++this.generation
   }
 
+  private armWatch(revision: number): void {
+    this.watchAbort?.abort()
+    const controller = new AbortController()
+    this.watchAbort = controller
+    void this.a2a.watch({ sessionId: this.sessionId, revision }, controller.signal).then((result) => {
+      if (this.disposed || this.watchAbort !== controller) return
+      this.watchAbort = undefined
+      if (!result.ok) return
+      if (result.value.revision === revision) this.armWatch(revision)
+      else this.invalidate()
+    }).catch(() => {
+      // An aborted or reset Connection call is recovered by resetConnected()
+      // or the existing focus/visibility refresh.
+    })
+  }
+
   private async mutate(
-    call: () => Promise<RpcResponse<unknown>>,
+    call: () => Promise<A2aApiResult<unknown>>,
   ): Promise<boolean> {
     const generation = ++this.generation
+    this.watchAbort?.abort()
+    this.watchAbort = undefined
     this.store.update((state) => { state.status = 'mutating'; state.error = null })
-    const { result } = await call()
+    const result = await call()
     if (this.disposed || generation !== this.generation) return false
     if (!result.ok) {
       this.store.update((state) => { state.status = 'error'; state.error = result.error })

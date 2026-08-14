@@ -5,7 +5,7 @@
 // oxlint-disable typescript/unbound-method -- stub recorders are bound vi.fn arrows
 
 import { describe, expect, it, vi } from 'vitest'
-import { Context } from 'cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { apply, buildTools } from '../src/tools.ts'
 import type { A2aMeshService, A2aMessageView } from '../src/mesh.ts'
 import { ASYNC_REPLY_GUIDANCE } from '../src/mesh.ts'

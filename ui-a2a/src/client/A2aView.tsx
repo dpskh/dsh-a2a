@@ -3,8 +3,8 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import type { ConvViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { Button, Input, Pill, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { A2aPeerView, RpcError } from '@deepseek-ai/dsh-client-connection/client'
-import { AGENT_NAME_RE, PROJECT_NAME_RE } from '@dpskh/a2a/view'
+import { AGENT_NAME_RE, PROJECT_NAME_RE, type A2aPeerView } from '@dpskh/a2a/view'
+import type { A2aApiError } from '../api.ts'
 import type { A2aDirectory } from './directory.ts'
 import css from './A2aView.module.css'
 
@@ -57,7 +57,7 @@ function conversationEdge(from: { x: number; y: number }, to: { x: number; y: nu
 }
 
 /** Localize stable A2A RPC failures; unknown failures retain Host text. */
-function errorText(error: RpcError, t: PropsLocale<'a2a'>['t']): string {
+function errorText(error: A2aApiError, t: PropsLocale<'a2a'>['t']): string {
   switch (error.code) {
     case 'a2a-name-in-use': return t('error.nameInUse', error.details)
     case 'a2a-project-not-found': return t('error.projectNotFound', error.details)

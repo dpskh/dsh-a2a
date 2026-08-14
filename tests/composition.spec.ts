@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { Context } from 'cordis'
+import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
@@ -95,7 +95,9 @@ describe('a2a composition', () => {
     const hub = ctx.get('a2aHub') as A2aHubHostService
     expect(hub.port).toBeUndefined()
     expect(hub.url).toBeUndefined()
-    expect(hub.registryService.listProjects()).toEqual([])
+    await vi.waitFor(() => {
+      expect(hub.registryService.listProjects()).toEqual([])
+    })
     await ctx.fiber.dispose()
   })
 

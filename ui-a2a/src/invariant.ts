@@ -4,7 +4,7 @@
  */
 
 /* jscpd:ignore-start */
-import type { Context } from 'cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import type { InvariantInstaller } from '@deepseek-ai/dsh-invariants'
 
 const PACKAGE_NAME = '@dpskh/ui-a2a'
@@ -15,10 +15,10 @@ export const name = 'ui-a2a-invariant'
 export const inject = ['invariants']
 
 /**
- * No runtime invariant: a pure-consumer plugin — it emits no cordis events
- * and owns no mutable cross-plugin state; its view-slot registration is a
- * plain effect whose disposal the slot ledger's own specs and this
- * package's behavior specs observe directly.
+ * No runtime invariant: A2A Mesh owns status and change events, while
+ * Connection owns channel registration and teardown. This package projects
+ * those authoritative relationships without maintaining a second durable
+ * relationship; Host bridge and browser behavior tests cover the projection.
  */
 const install: InvariantInstaller = () => {}
 

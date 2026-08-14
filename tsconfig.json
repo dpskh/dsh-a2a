@@ -1,54 +1,8 @@
 {
-  "extends": "../../../tsconfig.base.json",
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "lib/types"
   },
-  "include": [
-    "src"
-  ],
-  "references": [
-    {
-      "path": "../../../vendor/cosmokit"
-    },
-    {
-      "path": "../../../vendor/cordis"
-    },
-    {
-      "path": "../../../vendor/schemastery"
-    },
-    {
-      "path": "../../core/agent"
-    },
-    {
-      "path": "../../core/session"
-    },
-    {
-      "path": "../../core/tools"
-    },
-    {
-      "path": "../../credentials/credentials"
-    },
-    {
-      "path": "../../settings/settings"
-    },
-    {
-      "path": "../../llm/llm"
-    },
-    {
-      "path": "../../tasks/tasks"
-    },
-    {
-      "path": "../../interaction/commands"
-    },
-    {
-      "path": "../../util/brand"
-    },
-    {
-      "path": "../../storage/storage-domain"
-    },
-    {
-      "path": "../../support/invariants"
-    }
-  ]
+  "include": ["src"]
 }

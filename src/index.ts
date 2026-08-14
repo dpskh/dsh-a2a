@@ -11,8 +11,8 @@
  * @module @dpskh/a2a
  */
 
-import type { Context } from 'cordis'
-import z from 'schemastery'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import { A2aHubHostService, type A2aHubHostConfig } from './hub/host.ts'
 import { A2aMeshService, type MeshConfig } from './mesh.ts'
 import * as toolsPlugin from './tools.ts'
@@ -68,7 +68,7 @@ export { formatMessageRef, parseMessageRef, PROJECT_NAME_RE, AGENT_NAME_RE } fro
 export { handleA2a } from './commands.ts'
 export { buildTools } from './tools.ts'
 
-declare module 'cordis' {
+declare module '@deepseek-ai/cordis' {
   interface Context {
     a2aHub: A2aHubHostService
     a2aMesh: A2aMeshService

@@ -9,17 +9,38 @@ import { describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Context } from 'cordis'
+import { Context } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { SqliteStorageBackend } from '@deepseek-ai/dsh-storage-sqlite'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
-import SettingsLocal from '@deepseek-ai/dsh-settings-local'
+import Settings, { type SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { a2aHubDomainSpec } from '../src/hub/spec.ts'
 import { A2aHubRegistry } from '../src/hub/registry.ts'
 import { A2aHubMessages } from '../src/hub/messages.ts'
 import { A2aHubServer } from '../src/hub/server.ts'
 import { A2aMeshService } from '../src/mesh.ts'
 import type { A2aChange } from '../src/mesh.ts'
+
+const settingsDocuments = new Map<string, Record<string, unknown>>()
+
+class TestSettings extends Settings {
+  override readonly writable = true
+
+  constructor(ctx: Context, private readonly config: { path: string }) {
+    super(ctx)
+  }
+
+  protected override load(): Promise<Record<string, unknown>> {
+    return Promise.resolve(structuredClone(settingsDocuments.get(this.config.path) ?? {}))
+  }
+
+  protected override persist(ns: SettingsNamespace, section: Record<string, unknown>): Promise<void> {
+    const document = structuredClone(settingsDocuments.get(this.config.path) ?? {})
+    document[ns] = structuredClone(section)
+    settingsDocuments.set(this.config.path, document)
+    return Promise.resolve()
+  }
+}
 
 /** Agent stub with observable delivery verbs. */
 function agentStub(id: string, status = 'idle') {
@@ -265,7 +286,7 @@ describe('A2aMeshService', () => {
         // harness root instead.
         const agents = new Map([['agent-a', agentStub('agent-a', 'idle')]])
         const firstCtx = ctx.isolate('a2aMesh').isolate('agents')
-        const firstSettingsFiber = await firstCtx.plugin(SettingsLocal, { path: settingsFile, watch: false })
+        const firstSettingsFiber = await firstCtx.plugin(TestSettings, { path: settingsFile })
         firstCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
         const firstFiber = await firstCtx.plugin(A2aMeshService, { hubUrl, project: 'main', persistConnections: true })
         const first = firstCtx.a2aMesh
@@ -280,7 +301,7 @@ describe('A2aMeshService', () => {
         // Second lifetime over the same settings file: the session rejoins
         // its stored project and name when its agent registers.
         const secondCtx = ctx.isolate('a2aMesh').isolate('agents')
-        await secondCtx.plugin(SettingsLocal, { path: settingsFile, watch: false })
+        await secondCtx.plugin(TestSettings, { path: settingsFile })
         secondCtx.provide('agents', { get: (id: string) => agents.get(id) } as never)
         await secondCtx.plugin(A2aMeshService, { hubUrl, project: 'main', persistConnections: true })
         const second = secondCtx.a2aMesh
@@ -310,7 +331,7 @@ describe('A2aMeshService', () => {
     try {
       const ctx = new Context()
       const meshCtx = ctx.isolate('a2aMesh').isolate('agents')
-      await meshCtx.plugin(SettingsLocal, { path: join(root, 'settings.yaml'), watch: false })
+      await meshCtx.plugin(TestSettings, { path: join(root, 'settings.yaml') })
       meshCtx.provide('agents', { get: () => undefined } as never)
       await meshCtx.plugin(A2aMeshService, { project: 'main', persistConnections: true })
       // A fresh settings document resolves `connections` to the schema default,

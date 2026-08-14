@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 /** A2A browser directory, overview, projects, badge, and panel behavior. */
-import { Context } from 'cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-web-react'
-import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import type {
-  A2aProjectView, A2aSnapshot, IApiClient, RpcResponse, SessionId,
-} from '@deepseek-ai/dsh-client-connection/client'
-import { RpcId } from '@deepseek-ai/dsh-client-connection/client'
-import { SlotsService } from '@deepseek-ai/dsh-client-runtime/client'
-import { LocaleService } from '@deepseek-ai/dsh-client-locale/client'
+import type { SessionId } from '@deepseek-ai/dsh-client-connection/client'
+import {
+  A2A_RPC_ENDPOINTS,
+  a2aRequestSchemas,
+  type A2aApiClient,
+  type A2aApiResult,
+  type A2aProjectView,
+  type A2aRpcTransport,
+  type A2aSnapshot,
+} from '../src/api.ts'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
 import { A2aDirectory } from '../src/client/directory.ts'
 import { A2aView } from '../src/client/A2aView.tsx'
 import { A2aBadge } from '../src/client/A2aBadge.tsx'
@@ -21,14 +24,24 @@ import { apply, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
 
 const SID = 'session-a2a-test' as SessionId
-const t = makeTranslate(zh, commonZh)
+function makeTranslate(...dicts: Array<Record<string, string>>) {
+  return (key: string, params?: Record<string, unknown>): string => {
+    const template = dicts.find(dict => dict[key] !== undefined)?.[key] ?? key
+    if (params === undefined) return template
+    return template.replace(/\{(\w+)\}/g, (match, name: string) =>
+      name in params ? String(params[name]) : match)
+  }
+}
+const t = makeTranslate(zh)
 afterEach(cleanup)
 
-function ok<T>(value: T): RpcResponse<T> {
-  return { rpcId: RpcId('rpc-a2a'), result: { ok: true, value } }
+function ok<T>(value: T): A2aApiResult<T> {
+  return { ok: true, value }
 }
+type WithoutRevision<T> = T extends unknown ? Omit<T, 'revision'> : never
 
 function apiClient(initial: A2aSnapshot = {
+  revision: 0,
   connected: true,
   project: 'demo',
   self: { id: 'self-presence', name: 'self-main', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' },
@@ -37,34 +50,66 @@ function apiClient(initial: A2aSnapshot = {
     { id: 'p-2', name: 'coder', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' },
   ],
   projects: [{ name: 'demo', displayName: 'Demo', createdAt: 1 }],
-}): { api: IApiClient; snapshot: () => A2aSnapshot; calls: string[] } {
+}): { api: A2aApiClient; rpc: A2aRpcTransport; snapshot: () => A2aSnapshot; calls: string[] } {
   let snapshot = initial
+  let revision = initial.revision
   const calls: string[] = []
-  const a2a: IApiClient['a2a'] = {
+  const waiters = new Set<(next: number) => void>()
+  const commit = (next: WithoutRevision<A2aSnapshot>): void => {
+    revision += 1
+    snapshot = { ...next, revision } as A2aSnapshot
+    for (const resolve of waiters) resolve(revision)
+    waiters.clear()
+  }
+  const api: A2aApiClient = {
     snapshot: async () => { calls.push('snapshot'); return ok(snapshot) },
     connect: async ({ project, name }) => {
       calls.push(`connect:${project}/${name}`)
-      snapshot = { connected: true, project, self: { id: 'self-presence', name, transport: 'hub', target: project, status: 'online', activity: 'idle' }, peers: [], projects: snapshot.projects }
+      commit({ connected: true, project, self: { id: 'self-presence', name, transport: 'hub', target: project, status: 'online', activity: 'idle' }, peers: [], projects: snapshot.projects })
       return ok({ connected: true, name })
     },
     disconnect: async () => {
       calls.push('disconnect')
-      snapshot = { connected: false, peers: [], projects: snapshot.projects }
+      commit({ connected: false, peers: [], projects: snapshot.projects })
       return ok({ removed: true })
     },
-    projectsList: async () => ok({ projects: snapshot.projects }),
     projectCreate: async ({ name, displayName }) => {
       calls.push(`create:${name}`)
       const project: A2aProjectView = { name, ...(displayName === undefined ? {} : { displayName }), createdAt: 2 }
-      snapshot = { ...snapshot, projects: [...snapshot.projects, project] }
+      commit({ ...snapshot, projects: [...snapshot.projects, project] })
       return ok({ project })
     },
+    watch: async ({ revision: seen }, signal) => {
+      if (seen !== revision) return ok({ revision })
+      return new Promise((resolve) => {
+        const finish = (next: number): void => {
+          waiters.delete(finish)
+          resolve(ok({ revision: next }))
+        }
+        waiters.add(finish)
+        signal?.addEventListener('abort', () => { finish(revision) }, { once: true })
+      })
+    },
   }
-  return { api: { a2a } as IApiClient, snapshot: () => snapshot, calls }
+  const rpc: A2aRpcTransport = {
+    call: async (_channel, endpoint, payload, signal) => {
+      const value = endpoint === A2A_RPC_ENDPOINTS.snapshot
+        ? await api.snapshot(a2aRequestSchemas.snapshot.parse(payload))
+        : endpoint === A2A_RPC_ENDPOINTS.connect
+          ? await api.connect(a2aRequestSchemas.connect.parse(payload))
+          : endpoint === A2A_RPC_ENDPOINTS.projectCreate
+            ? await api.projectCreate(a2aRequestSchemas.projectCreate.parse(payload))
+            : endpoint === A2A_RPC_ENDPOINTS.disconnect
+              ? await api.disconnect(a2aRequestSchemas.disconnect.parse(payload))
+              : await api.watch(a2aRequestSchemas.watch.parse(payload), signal)
+      return { ok: true, value }
+    },
+  }
+  return { api, rpc, snapshot: () => snapshot, calls }
 }
 
 function directory(client = apiClient()): { directory: A2aDirectory; client: ReturnType<typeof apiClient> } {
-  return { directory: new A2aDirectory(client.api.a2a, SID), client }
+  return { directory: new A2aDirectory(client.api, SID), client }
 }
 
 function composerStore() {
@@ -105,7 +150,7 @@ describe('A2A directory and page', () => {
       status: 'online' as const,
       activity: 'idle' as const,
     }))
-    const unit = directory(apiClient({ connected: true, project: 'demo', self: { id: 'self-presence', name: 'self', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' }, peers, projects: [] }))
+    const unit = directory(apiClient({ revision: 0, connected: true, project: 'demo', self: { id: 'self-presence', name: 'self', transport: 'hub', target: 'demo', status: 'online', activity: 'idle' }, peers, projects: [] }))
     const { container } = render(<A2aView {...viewProps(unit.directory)} /> as never)
     await screen.findAllByText('peer-6')
     expect(container.querySelectorAll('svg line')).toHaveLength(0)
@@ -114,6 +159,7 @@ describe('A2A directory and page', () => {
 
   it('animates conversation activity: pair edges and per-node states', async () => {
     const unit = directory(apiClient({
+      revision: 0,
       connected: true,
       project: 'demo',
       self: { id: 'self-presence', name: 'self-main', transport: 'hub', target: 'demo', status: 'online', activity: 'conversing' },
@@ -136,7 +182,7 @@ describe('A2A directory and page', () => {
   })
 
   it('connects from the top-aligned disconnected state with 32-character validation', async () => {
-    const unit = directory(apiClient({ connected: false, peers: [], projects: [{ name: 'demo', createdAt: 1 }] }))
+    const unit = directory(apiClient({ revision: 0, connected: false, peers: [], projects: [{ name: 'demo', createdAt: 1 }] }))
     render(<A2aView {...viewProps(unit.directory)} /> as never)
     await screen.findByText('尚未连接 A2A')
     fireEvent.change(screen.getByLabelText('项目'), { target: { value: 'demo' } })
@@ -163,26 +209,26 @@ describe('A2A directory and page', () => {
   })
 
   it('drops a stale snapshot response after a newer mutation', async () => {
-    const staleGate = Promise.withResolvers<RpcResponse<A2aSnapshot>>()
+    const staleGate = Promise.withResolvers<A2aApiResult<A2aSnapshot>>()
     const stale = staleGate.promise
     let first = true
-    const client = apiClient({ connected: false, peers: [], projects: [] })
-    client.api.a2a.snapshot = async () => {
+    const client = apiClient({ revision: 0, connected: false, peers: [], projects: [] })
+    client.api.snapshot = async () => {
       if (first) { first = false; return stale }
       return ok(client.snapshot())
     }
     const unit = directory(client)
     const loading = unit.directory.load()
     await unit.directory.connect('demo', 'worker')
-    staleGate.resolve(ok({ connected: false, peers: [], projects: [] }))
+    staleGate.resolve(ok({ revision: 0, connected: false, peers: [], projects: [] }))
     await loading
     expect(unit.directory.store.getSnapshot().snapshot).toMatchObject({ connected: true, project: 'demo', self: { name: 'worker' } })
   })
 
   it('coalesces invalidations and refreshes after a mutation settles', async () => {
-    const connectGate = Promise.withResolvers<RpcResponse<{ connected: boolean; name?: string }>>()
-    const client = apiClient({ connected: false, peers: [], projects: [] })
-    client.api.a2a.connect = async () => connectGate.promise
+    const connectGate = Promise.withResolvers<A2aApiResult<{ connected: boolean; name?: string }>>()
+    const client = apiClient({ revision: 0, connected: false, peers: [], projects: [] })
+    client.api.connect = async () => connectGate.promise
     const unit = directory(client)
     await unit.directory.load()
     const mutation = unit.directory.connect('demo', 'worker')
@@ -214,7 +260,7 @@ describe('A2A composer surfaces', () => {
   })
 
   it('closes on Escape and outside pointer interaction', async () => {
-    const unit = directory(apiClient({ connected: false, peers: [], projects: [] }))
+    const unit = directory(apiClient({ revision: 0, connected: false, peers: [], projects: [] }))
     const store = composerStore()
     store.actions.setPanelOpen(true)
     const { rerender } = render(<A2aPanel {...panelProps(unit.directory, store)} /> as never)
@@ -234,7 +280,7 @@ describe('ui-a2a plugin', () => {
   it('registers all three surfaces and shares the directory service', async () => {
     const client = apiClient()
     const ctx = new Context()
-    const slots = new SlotsService(ctx)
+    const slots = new SlotRegistry(ctx)
     slots.register({
       name: 'root',
       children: {
@@ -243,8 +289,8 @@ describe('ui-a2a plugin', () => {
         'conversation.input.overlay': { kind: 'list', scope: 'session' },
       },
     }, (() => null) as never)
-    ctx.provide('connection', { api: client.api } as never)
-    ctx.provide('locale', new LocaleService(ctx))
+    ctx.provide('connection', { rpc: client.rpc } as never)
+    ctx.provide('locale', { register: () => () => {} } as never)
     ctx.provide('sessions', { scope: () => ctx } as never)
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
@@ -256,7 +302,7 @@ describe('ui-a2a plugin', () => {
     const viewDirectory = (view?.inject as (sessionId: SessionId) => { directory: A2aDirectory })(SID).directory
     const badgeDirectory = (badge?.inject as (sessionId: SessionId) => { directory: A2aDirectory })(SID).directory
     expect(viewDirectory).toBe(badgeDirectory)
-    ctx.emit('a2a/changed', SID)
+    await viewDirectory.load()
     await waitFor(() => { expect(client.calls).toEqual(['snapshot']) })
     await fiber.dispose()
     await ctx.fiber.dispose()

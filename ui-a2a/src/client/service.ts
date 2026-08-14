@@ -1,10 +1,11 @@
 /** Root owner of per-session A2A directories. */
-import { Service, type Context } from 'cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
 import type { ConnectionHandle, SessionId } from '@deepseek-ai/dsh-client-connection/client'
 import type { ISessions } from '@deepseek-ai/dsh-client-runtime/client'
 import { A2aDirectory } from './directory.ts'
+import { createA2aApiClient } from '../api.ts'
 
-declare module 'cordis' {
+declare module '@deepseek-ai/cordis' {
   interface Context {
     a2aDirectory: A2aDirectoryService
   }
@@ -24,10 +25,6 @@ export class A2aDirectoryService extends Service {
     const refreshAll = (): void => {
       for (const directory of this.directories.values()) directory.invalidate()
     }
-    ctx.on('a2a/changed', (sessionId) => {
-      if (sessionId === undefined) refreshAll()
-      else this.directories.get(sessionId)?.invalidate()
-    })
     ctx.effect(() => {
       const onFocus = (): void => { refreshAll() }
       const onVisibility = (): void => {
@@ -57,7 +54,7 @@ export class A2aDirectoryService extends Service {
     const scope = sessions.scope(sessionId)
     if (scope === undefined) throw new Error(`ui-a2a: session "${String(sessionId)}" resolved no scope`)
     const connection = this.ctx.get('connection') as ConnectionHandle
-    const directory = new A2aDirectory(connection.api.a2a, sessionId)
+    const directory = new A2aDirectory(createA2aApiClient(connection.rpc), sessionId)
     this.directories.set(sessionId, directory)
     scope.effect(() => () => {
       directory.dispose()

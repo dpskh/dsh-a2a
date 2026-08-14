@@ -7,7 +7,7 @@
  * @module @dpskh/a2a/hub/host
  */
 
-import { Service, type Context } from 'cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
 import { A2aHubMessages } from './messages.ts'
 import { A2aHubRegistry } from './registry.ts'
 import { A2aHubServer } from './server.ts'

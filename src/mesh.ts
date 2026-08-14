@@ -9,8 +9,8 @@
  * @module @dpskh/a2a/mesh
  */
 
-import { Service, type Context } from 'cordis'
-import z from 'schemastery'
+import { Service, type Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -36,7 +36,7 @@ export type A2aChange =
   | { readonly scope: 'session'; readonly agentId: string }
   | { readonly scope: 'all' }
 
-declare module 'cordis' {
+declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
      * A local presence changed (connect or disconnect).
