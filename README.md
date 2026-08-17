@@ -9,7 +9,21 @@ English | [中文](README.zh.md)
 
 One package, one entry plugin. Mounting `@dpskh/a2a` 0.4 provides the **realtime A2A mesh**: the hub host (`ctx.a2aHub`: project registry + immutable message history over the storage domain, with an optional listening hub server that also serves the realtime WebSocket), the mesh client (`ctx.a2aMesh`: one WebSocket presence per joined agent with serial injection), the `a2a_peers` / `a2a_message` / `a2a_history` tools, and the `/a2a` command surface. Presence is a live socket; messages are the durable record — realtime chat on a trusted private network.
 
-## Configuration
+
+> **New in 0.4 — shared (process-level) presence.** Set `mesh.shared: true` and the
+> whole process holds **one** connection under one roster name: every session's
+> `a2a_peers` / `a2a_message` / `a2a_history`, the `/a2a` commands and the web panel
+> address the same presence. No per-session `/a2a connect` is ever needed, a second
+> session can never hit `name already in use`, and a cold start with zero sessions
+> still auto-joins the hub (5 s keep-alive).
+>
+> **Why it beats the per-session model**: one socket, one name, zero per-session setup,
+> and one consistent roster across every session. **What you trade**: inbound messages
+> are delivered by a process-level heuristic (most recently active session, running
+> preferred) rather than a per-session guarantee; `/a2a disconnect` in any session
+> drops the shared connection for the whole process; all sessions share one socket.
+> Full semantics in [Shared (process-level) mode](#shared-process-level-mode).
+
 
 ```yaml
 - id: a2a

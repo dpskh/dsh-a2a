@@ -9,7 +9,17 @@
 
 一个包、一个入口插件。挂载 `@dpskh/a2a` 0.3 即获得**实时 A2A mesh**：hub 主机（`ctx.a2aHub`：基于 storage 域的项目注册表与不可变消息历史，可选监听 hub 服务器，同时承载实时 WebSocket）、mesh 客户端（`ctx.a2aMesh`：每个已连接 agent 一个 WebSocket presence，串行注入）、`a2a_peers` / `a2a_message` / `a2a_history` 工具族与 `/a2a` 命令面。Presence 即存活的 socket；消息是唯一的持久记录——运行于可信私有网络上的实时聊天。
 
-## 配置
+
+> **0.4 新特性——共享（进程级）presence。** 设置 `mesh.shared: true` 后，整个进程只持有
+> **一条**连接、一个注册名：所有会话的 `a2a_peers` / `a2a_message` / `a2a_history`、
+> `/a2a` 命令与 Web 面板都指向这同一条 presence。不再需要任何会话级 `/a2a connect`，
+> 第二个会话永远不会再遇到 `name already in use`，零会话的冷启动也会自动上线（5 秒保活）。
+>
+> **相对逐会话模型的优势**：一条 socket、一个名字、每个会话零配置，且所有会话共享同一份
+> 在线成员清单。**代价**：入站消息按进程级启发式投递（最近活跃会话优先，运行中优先）而非
+> 逐会话保证；任何会话执行 `/a2a disconnect` 都会断开整条共享连接；所有会话共用一条 socket。
+> 完整语义见 [共享模式（进程级）](#共享模式进程级)。
+
 
 ```yaml
 - id: a2a
