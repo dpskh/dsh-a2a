@@ -91,6 +91,18 @@ export interface MeshConfig {
    * its record. Requires a mounted settings service. Defaults to false.
    */
   readonly persistConnections?: boolean
+  /**
+   * Process-level shared presence: the whole process keeps ONE membership
+   * (keyed by `A2A_SHARED_AGENT`) under `name ?? 'main'`, and every session's
+   * tools, commands and web panel address that single connection. Sessions
+   * never connect individually — no per-session `/a2a connect` is needed and
+   * a second session can never hit "name already in use". The membership is
+   * ensured at service activation and kept alive by a 5 s poll, so a cold
+   * start with no sessions still joins the hub. Inbound messages are
+   * delivered to the most recently active session (running preferred).
+   * Defaults to false (per-session model).
+   */
+  readonly shared?: boolean
   /** Initial reconnect delay in ms (doubles to a 10 s cap). */
   readonly reconnectMs?: number
 }
@@ -111,6 +123,8 @@ const ConnectionsSchema = z.object({
 
 /** Default project when the config omits one. */
 export const DEFAULT_PROJECT = 'main'
+/** The default roster name of the process-level shared presence. */
+export const DEFAULT_SHARED_NAME = 'main'
 
 /** The outbound reply guidance shared by the message tool and commands. */
 export const ASYNC_REPLY_GUIDANCE =
@@ -165,6 +179,12 @@ export type A2aMeshStatus =
  * default resolves through the configured `agentId`, and callers that know
  * their session (commands, tools, the web domain) pass it explicitly.
  */
+/**
+ * The synthetic membership key of the process-level shared presence. Never
+ * equals a real session agent id; guarded wherever a `SessionId` is built.
+ */
+export const A2A_SHARED_AGENT = '@a2a-shared'
+
 export class A2aMeshService extends Service {
   static inject = ['agents']
 
@@ -174,6 +194,8 @@ export class A2aMeshService extends Service {
   private lifecycleListening = false
   /** Persisted per-session connections, when `persistConnections` and settings are mounted. */
   private connectionScope: SettingsScope<{ connections: Record<string, StoredConnection> }> | undefined
+  /** Shared mode: each session's last mesh activity (agent id → epoch ms). */
+  private readonly recentActive = new Map<string, number>()
 
   /**
    * @param ctx - Cordis context with the agent registry.
@@ -197,6 +219,20 @@ export class A2aMeshService extends Service {
     // agents before any presence exists, so an auto-connect that only
     // listened after the first join would miss every `agent/created`.
     this.ensureLifecycleListener()
+    if (config.shared) {
+      this.ctx.effect(() => {
+        const ensureShared = (): void => {
+          const membership = this.memberships.get(A2A_SHARED_AGENT)
+          if (membership !== undefined && membership.connection !== undefined) return
+          void this.connect(A2A_SHARED_AGENT).catch((error: unknown) => {
+            this.ctx.logger.warn(`a2a mesh: shared process connect failed: ${String(error)}`)
+          })
+        }
+        ensureShared()
+        const timer = setInterval(ensureShared, 5000)
+        return () => clearInterval(timer)
+      }, 'a2aMesh.sharedConnect')
+    }
     this.ctx.effect(() => {
       return async () => {
         for (const membership of this.memberships.values()) {
@@ -246,7 +282,7 @@ export class A2aMeshService extends Service {
   async connect(agentId?: string, project?: string, name?: string): Promise<A2aMeshStatus> {
     const resolved = this.resolveAgentId(agentId)
     const resolvedProject = project ?? this.config.project ?? DEFAULT_PROJECT
-    const resolvedName = name ?? this.config.name ?? resolved
+    const resolvedName = name ?? this.config.name ?? (this.config.shared ? DEFAULT_SHARED_NAME : resolved)
     const existing = this.memberships.get(resolved)
     if (existing !== undefined) {
       if (existing.project === resolvedProject && existing.name === resolvedName && existing.connection !== undefined) {
@@ -264,7 +300,7 @@ export class A2aMeshService extends Service {
       reconnectTimer: undefined,
       reconnectDelayMs: this.config.reconnectMs ?? 500,
       activity: new A2aActivityTracker(() => {
-        this.ctx.emit('a2a/change', { scope: 'session', agentId: resolved })
+        this.ctx.emit('a2a/change', this.changeEvent(resolved))
       }),
     }
     this.memberships.set(resolved, membership)
@@ -309,7 +345,7 @@ export class A2aMeshService extends Service {
     if (this.config.persistConnections) {
       await this.forgetConnection(membership.agentId)
     }
-    this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
+    this.ctx.emit('a2a/change', this.changeEvent(membership.agentId))
     return true
   }
 
@@ -469,6 +505,7 @@ export class A2aMeshService extends Service {
 
   /** Drop the presence of a disposed agent, if any. */
   private handleAgentDisposed(agentId: string): void {
+    if (this.config.shared) return
     const membership = this.memberships.get(agentId)
     if (membership === undefined) return
     // Defensive: disconnect() tolerates a vanished hub itself; this guards
@@ -488,6 +525,10 @@ export class A2aMeshService extends Service {
   private handleAgentCreated(agentId: string): void {
     if (this.config.autoConnect === false) return
     if (this.memberships.has(agentId)) return
+    // In shared mode the process-level membership is ensured by the
+    // keepalive; per-session auto-connect would only recreate the "name
+    // already in use" collisions the shared model exists to remove.
+    if (this.config.shared) return
     const fail = (error: unknown): void => {
       this.ctx.logger.warn(`a2a mesh: auto-connect failed for "${agentId}": ${String(error)}`)
     }
@@ -533,11 +574,11 @@ export class A2aMeshService extends Service {
         name: membership.name,
         events: {
           onPresenceJoined: (peer) => {
-            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
+            this.ctx.emit('a2a/change', this.changeEvent(membership.agentId))
             this.ctx.logger.info(`a2a mesh: peer joined ${membership.project}/${peer.name}`)
           },
           onPresenceLeft: (peer, reason) => {
-            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
+            this.ctx.emit('a2a/change', this.changeEvent(membership.agentId))
             this.ctx.logger.info(`a2a mesh: peer left ${membership.project}/${peer.name} (${reason})`)
           },
           onMessage: async (raw) => {
@@ -554,7 +595,7 @@ export class A2aMeshService extends Service {
           onClose: ({ manual }) => {
             if (this.memberships.get(membership.agentId) !== membership) return
             membership.connection = undefined
-            this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
+            this.ctx.emit('a2a/change', this.changeEvent(membership.agentId))
             if (manual || !membership.desired) return
             this.ctx.logger.warn(`a2a mesh: connection lost for "${membership.name}"; reconnecting`)
             this.scheduleReconnect(membership)
@@ -576,7 +617,7 @@ export class A2aMeshService extends Service {
       return
     }
     membership.connection = connection
-    this.ctx.emit('a2a/change', { scope: 'session', agentId: membership.agentId })
+    this.ctx.emit('a2a/change', this.changeEvent(membership.agentId))
     membership.reconnectDelayMs = this.config.reconnectMs ?? 500
     const self = connection.self
     this.ctx.emit('a2a/presence-changed', {
@@ -594,7 +635,8 @@ export class A2aMeshService extends Service {
     const references = await materializeAttachments(view.project, view.messageRef, view.attachments)
     const agent = this.owningAgent(membership.agentId)
     if (agent === undefined) {
-      throw new Error(`a2a mesh: no live agent for presence "${membership.name}"`)
+      this.ctx.logger.warn(`a2a mesh: no live session to deliver "${membership.name}" message; dropped`)
+      return
     }
     this.injectMessage(agent, view, references)
     membership.activity.noteReceived(raw.from.name)
@@ -664,11 +706,38 @@ export class A2aMeshService extends Service {
 
   /** The owning agent for injection, when registered. */
   private owningAgent(agentId: string): Agent | undefined {
+    if (agentId === A2A_SHARED_AGENT) return this.sharedOwner()
     return this.ctx.agents.get(SessionId(agentId))
+  }
+
+
+  /** One membership's a2a/change event: session-scoped, or process-wide when shared. */
+  private changeEvent(agentId: string): A2aChange {
+    return this.config.shared ? { scope: 'all' } : { scope: 'session', agentId }
+  }
+
+  /**
+   * Shared-mode delivery target: the most recently active session, with a
+   * running session preferred. "Activity" is recorded whenever a session's
+   * tool, command or web call resolves through the shared membership, so a
+   * user working in one session receives inbound messages there instead of
+   * an arbitrary first agent.
+   */
+  private sharedOwner(): Agent | undefined {
+    const agents = typeof this.ctx.agents.list === 'function' ? this.ctx.agents.list() : []
+    if (agents.length === 0) return undefined
+    const recency = (agent: { id: unknown }): number => this.recentActive.get(String(agent.id)) ?? 0
+    const running = agents.filter(agent => agent.status === 'running')
+    const pool = running.length > 0 ? running : agents
+    return [...pool].sort((a, b) => recency(b) - recency(a))[0]
   }
 
   /** The membership agent id: the caller's, else config. */
   private resolveAgentId(fallback: string | undefined): string {
+    if (this.config.shared) {
+      if (fallback !== undefined) this.recentActive.set(fallback, Date.now())
+      return A2A_SHARED_AGENT
+    }
     const agentId = fallback ?? this.config.agentId
     if (agentId === undefined) {
       throw new A2aError('mesh connect needs an agentId (the owning session agent id)', 'A2A_CLIENT_CONNECT')
@@ -678,6 +747,10 @@ export class A2aMeshService extends Service {
 
   /** The caller's agent id: the argument, else config, else the sole member. */
   private resolveOptionalAgentId(fallback: string | undefined): string | undefined {
+    if (this.config.shared) {
+      if (fallback !== undefined) this.recentActive.set(fallback, Date.now())
+      return A2A_SHARED_AGENT
+    }
     if (fallback !== undefined) return fallback
     if (this.config.agentId !== undefined) return this.config.agentId
     // Single-member convenience: a service configured without agentId falls

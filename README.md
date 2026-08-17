@@ -7,7 +7,7 @@ English | [中文](README.zh.md)
 
 </center>
 
-One package, one entry plugin. Mounting `@dpskh/a2a` 0.3 provides the **realtime A2A mesh**: the hub host (`ctx.a2aHub`: project registry + immutable message history over the storage domain, with an optional listening hub server that also serves the realtime WebSocket), the mesh client (`ctx.a2aMesh`: one WebSocket presence per joined agent with serial injection), the `a2a_peers` / `a2a_message` / `a2a_history` tools, and the `/a2a` command surface. Presence is a live socket; messages are the durable record — realtime chat on a trusted private network.
+One package, one entry plugin. Mounting `@dpskh/a2a` 0.4 provides the **realtime A2A mesh**: the hub host (`ctx.a2aHub`: project registry + immutable message history over the storage domain, with an optional listening hub server that also serves the realtime WebSocket), the mesh client (`ctx.a2aMesh`: one WebSocket presence per joined agent with serial injection), the `a2a_peers` / `a2a_message` / `a2a_history` tools, and the `/a2a` command surface. Presence is a live socket; messages are the durable record — realtime chat on a trusted private network.
 
 ## Configuration
 
@@ -37,6 +37,18 @@ The hub needs a routed storage backend: mount `@deepseek-ai/dsh-storage`, a back
 - **Messages**: immutable, idempotent by `messageId` (retrying the same body returns the original message; reusing the id for different content fails with `MessageIdConflictError`). Direct sends resolve the recipient's current presence at accept time and fail immediately when absent; project broadcasts freeze the current presence snapshot (excluding the sender) and never backfill later joiners. `replyTo` provides causality inside the same project history. Text and attachments share a 4 MiB decoded-content budget; up to eight attachments per message travel as base64 (gzip when it shrinks).
 - **Delivery**: in-memory outcomes reported to the sender — `delivered` proves the receiving client injected the message, `failed` a materialization/injection error, `disconnected` a socket that closed before acknowledging.
 - **Mesh client** (`ctx.a2aMesh`): each joined agent owns one connection (project + roster name). Inbound messages are pushed serially in hub-assigned sequence and injected into the owning agent's session (follow-up turn when idle, plain context when busy), with attachments materialized under the system temp dir. Unexpected drops auto-reconnect with backoff while the connection is desired; a rejected claim (name in use, unknown project, protocol mismatch) stops wanting the connection. `a2a/presence-changed` events announce local connect/disconnect; `a2a/delivery` events announce delivery outcomes. Disposed agents drop their presence automatically. With `persistConnections`, each successful connect records `agentId → (project, name)` in the `a2a-connections` settings namespace, and an agent registering with a stored record rejoins it — the GUI path, where session ids are dynamic and no static `agentId` is configured; an explicit disconnect forgets the record. Each membership also tracks a local conversation-activity view (`idle` / `conversing` / `working`, inferred from sends, deliveries, and inbound messages — no activity state crosses the hub wire) and exposes it in `status()` for the connection-graph animations; activity transitions emit `a2a/change` so the browser refreshes live.
+
+
+### Shared (process-level) mode
+
+Set `mesh.shared: true` to collapse the whole process into **one** presence instead of one per session:
+
+- **One connection, one name** — the process joins the project once under `mesh.name` (default `main`); every session's `a2a_peers` / `a2a_message` / `a2a_history`, the `/a2a` commands and the web panel address that single membership. No per-session `/a2a connect` is ever needed, and a second session can never hit `name already in use`.
+- **Self-healing join** — the membership is ensured at service activation and kept alive by a 5 s poll, so a cold start with zero sessions still joins the hub, and a hub restart or process reload re-joins within seconds.
+- **Delivery targeting** — with several sessions, inbound messages go to the most recently active session (a running session preferred), so the conversation you are working in receives the messages; per-session activity is tracked from tool/command/web use.
+- **UI invalidation** — `a2a/change` is emitted process-wide (`scope: 'all'`) so every session's panel refreshes from the one shared state.
+
+Trade-offs vs. the per-session model: inbound delivery is a process-level heuristic instead of a per-session guarantee; `/a2a disconnect` (or `connect`) in any session affects the shared connection; and one socket carries every session's traffic. Choose `shared: true` for a single-user harness that opens many sessions; keep the per-session model (default) when each session must own an independent presence.
 
 ## Tools and commands
 
