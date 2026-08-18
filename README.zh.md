@@ -9,6 +9,11 @@
 
 一个包、一个入口插件。挂载 `@dpskh/a2a` 0.3 即获得**实时 A2A mesh**：hub 主机（`ctx.a2aHub`：基于 storage 域的项目注册表与不可变消息历史，可选监听 hub 服务器，同时承载实时 WebSocket）、mesh 客户端（`ctx.a2aMesh`：每个已连接 agent 一个 WebSocket presence，串行注入）、`a2a_peers` / `a2a_message` / `a2a_history` 工具族与 `/a2a` 命令面。Presence 即存活的 socket；消息是唯一的持久记录——运行于可信私有网络上的实时聊天。
 
+> **版本支持。** 0.4.1 的 peer 声明面向 `@deepseek-ai/dsh-*` `^0.1.0-rc.7`（已在 harness
+> rc.7 上验证：hub 托管、client join、跨版本 roster 与消息全部通过）；rc.6 用户停留在 0.4.0。
+> 升级 harness 时请先停掉所有 `dsh web` 实例、确保 hub 端口空闲——否则新进程会在更高端口
+> 静默起自己的 hub，roster 不再互通。
+
 
 > **0.4 新特性——共享（进程级）presence。** 设置 `mesh.shared: true` 后，整个进程只持有
 > **一条**连接、一个注册名：所有会话的 `a2a_peers` / `a2a_message` / `a2a_history`、

@@ -7,6 +7,12 @@ English | [中文](README.zh.md)
 
 </center>
 
+> **Version support.** 0.4.1 declares peers against `@deepseek-ai/dsh-*` `^0.1.0-rc.7`
+> (verified on harness rc.7: hub hosting, client join, cross-version roster and
+> messaging all pass); rc.6 users stay on 0.4.0. When upgrading the harness, stop all
+> `dsh web` instances first so the hub port is free — a new process with a busy hub
+> port silently starts its own hub on a higher port and the rosters no longer meet.
+
 One package, one entry plugin. Mounting `@dpskh/a2a` 0.4 provides the **realtime A2A mesh**: the hub host (`ctx.a2aHub`: project registry + immutable message history over the storage domain, with an optional listening hub server that also serves the realtime WebSocket), the mesh client (`ctx.a2aMesh`: one WebSocket presence per joined agent with serial injection), the `a2a_peers` / `a2a_message` / `a2a_history` tools, and the `/a2a` command surface. Presence is a live socket; messages are the durable record — realtime chat on a trusted private network.
 
 
