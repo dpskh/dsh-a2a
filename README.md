@@ -59,10 +59,10 @@ Set `mesh.shared: true` to collapse the whole process into **one** presence inst
 
 - **One connection, one name** — the process joins the project once under `mesh.name` (default `main`); every session's `a2a_peers` / `a2a_message` / `a2a_history`, the `/a2a` commands and the web panel address that single membership. No per-session `/a2a connect` is ever needed, and a second session can never hit `name already in use`.
 - **Self-healing join** — the membership is ensured at service activation and kept alive by a 5 s poll, so a cold start with zero sessions still joins the hub, and a hub restart or process reload re-joins within seconds.
-- **Delivery targeting** — with several sessions, inbound messages go to the most recently active session (a running session preferred), so the conversation you are working in receives the messages; per-session activity is tracked from tool/command/web use.
+- **Delivery targeting** — inbound messages go to the most recently active session (a running session preferred; the session whose panel is open polls snapshots and counts as active). A reply (`replyTo`) is routed back to the exact session that sent the original message, so a conversation's answers land in the conversation that asked. Per-session activity is tracked from tool/command/web use.
 - **UI invalidation** — `a2a/change` is emitted process-wide (`scope: 'all'`) so every session's panel refreshes from the one shared state.
 
-Trade-offs vs. the per-session model: inbound delivery is a process-level heuristic instead of a per-session guarantee; `/a2a disconnect` (or `connect`) in any session affects the shared connection; and one socket carries every session's traffic. Choose `shared: true` for a single-user harness that opens many sessions; keep the per-session model (default) when each session must own an independent presence.
+Trade-offs vs. the per-session model: inbound delivery is a process-level heuristic instead of a per-session guarantee; `/a2a disconnect` in any session affects the shared connection (guarded: it now requires `--force` in shared mode); and one socket carries every session's traffic. Choose `shared: true` for a single-user harness that opens many sessions; keep the per-session model (default) when each session must own an independent presence.
 
 ## Tools and commands
 

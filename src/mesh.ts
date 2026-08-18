@@ -197,6 +197,19 @@ export class A2aMeshService extends Service {
   /** Shared mode: each session's last mesh activity (agent id → epoch ms). */
   private readonly recentActive = new Map<string, number>()
 
+  /** Shared mode: outbound message ref → sending session id (replyTo routing). */
+  private readonly sentBy = new Map<string, string>()
+
+  /** Whether the process-level shared presence mode is active. */
+  get isShared(): boolean {
+    return this.config.shared === true
+  }
+
+  /** Shared mode: mark a session as recently active (delivery prefers it). */
+  noteActive(sessionId: string): void {
+    this.recentActive.set(sessionId, Date.now())
+  }
+
   /**
    * @param ctx - Cordis context with the agent registry.
    * @param config - mesh membership configuration.
@@ -389,6 +402,19 @@ export class A2aMeshService extends Service {
       ...(options.messageId === undefined ? {} : { messageId: options.messageId }),
     })
     membership.activity.noteSent(accepted.recipients)
+    // Shared mode: remember which session sent this message so a reply
+    // (`replyTo`) can be routed back to that session. The map is bounded;
+    // old entries are dropped in insertion order.
+    if (this.config.shared && options.from !== undefined) {
+      const ref = accepted.message.messageRef
+      if (ref !== undefined) {
+        this.sentBy.set(ref, options.from)
+        if (this.sentBy.size > 200) {
+          const oldest = this.sentBy.keys().next().value
+          if (oldest !== undefined) this.sentBy.delete(oldest)
+        }
+      }
+    }
     return {
       message: this.decodeMessage(accepted.message),
       recipients: accepted.recipients,
@@ -633,6 +659,20 @@ export class A2aMeshService extends Service {
   private async deliverMessage(membership: Membership, raw: A2aRealtimeMessage): Promise<void> {
     const view = this.decodeMessage(raw)
     const references = await materializeAttachments(view.project, view.messageRef, view.attachments)
+    // Shared mode: route a reply back to the session that sent the original
+    // message, so a conversation's answers land in the conversation that
+    // asked (falls back to the shared delivery heuristic when unknown).
+    if (this.config.shared && view.replyTo !== undefined) {
+      const sender = this.sentBy.get(view.replyTo)
+      if (sender !== undefined) {
+        const agent = this.ctx.agents.get(SessionId(sender))
+        if (agent !== undefined) {
+          this.injectMessage(agent, view, references)
+          membership.activity.noteReceived(raw.from.name)
+          return
+        }
+      }
+    }
     const agent = this.owningAgent(membership.agentId)
     if (agent === undefined) {
       this.ctx.logger.warn(`a2a mesh: no live session to deliver "${membership.name}" message; dropped`)
@@ -645,13 +685,16 @@ export class A2aMeshService extends Service {
   /** Schedule one membership's reconnect with backoff (idempotent). */
   private scheduleReconnect(membership: Membership): void {
     if (membership.reconnectTimer !== undefined || !membership.desired) return
+    // Add jitter (up to 1 s) so several processes that lost the hub at the
+    // same moment do not reconnect in lockstep.
+    const delay = membership.reconnectDelayMs + Math.random() * Math.min(membership.reconnectDelayMs, 1000)
     membership.reconnectTimer = setTimeout(() => {
       membership.reconnectTimer = undefined
       if (!membership.desired || this.memberships.get(membership.agentId) !== membership) return
       void this.openConnection(membership).catch((error: unknown) => {
         this.ctx.logger.warn(`a2a mesh: reconnect failed for "${membership.name}": ${String(error)}`)
       })
-    }, membership.reconnectDelayMs)
+    }, delay)
     membership.reconnectDelayMs = Math.min(membership.reconnectDelayMs * 2, 10_000)
   }
 

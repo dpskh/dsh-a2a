@@ -126,7 +126,7 @@ export const a2aRequestSchemas = {
   snapshot: z.object({ sessionId: z.string() }),
   connect: z.object({ sessionId: z.string(), project: z.string(), name: z.string() }),
   projectCreate: z.object({ name: z.string(), displayName: z.string().optional(), description: z.string().optional() }),
-  disconnect: z.object({ sessionId: z.string() }),
+  disconnect: z.object({ sessionId: z.string(), force: z.boolean().optional() }),
 } as const
 const connectResultSchema: z.ZodType<{ connected: boolean; name?: string }> = z.object({
   connected: z.boolean(),
