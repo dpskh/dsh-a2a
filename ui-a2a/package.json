@@ -42,7 +42,7 @@
     "prepare": "pnpm run build",
     "watch": "tsdown --watch"
   },
-  "license": "BSD-3-Clause",
+  "license": "MIT",
   "dependencies": {
     "zod": "^4.4.3",
     "ws": "^8.21.0",
