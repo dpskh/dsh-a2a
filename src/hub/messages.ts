@@ -19,7 +19,7 @@ import type { A2aHistoryPage, A2aHistoryQuery, A2aMessageTarget, A2aRealtimeMess
 const MESSAGE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/
 
 /** One history response's decoded-byte budget. */
-export const MAX_HISTORY_BYTES = 4 * 1024 * 1024
+export const MAX_HISTORY_BYTES = 64 * 1024 * 1024
 
 /** Reusing a msgId with different content. */
 export class MessageIdConflictError extends Error {}

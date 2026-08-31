@@ -24,7 +24,7 @@ import {
 import type { A2aMessageTarget, A2aProject } from './types.ts'
 
 /** One WebSocket frame's byte cap (text + attachment base64 fits below it). */
-const MAX_FRAME_BYTES = 6 * 1024 * 1024
+const MAX_FRAME_BYTES = 32 * 1024 * 1024
 
 /** Presence heartbeat cadence (WS ping/pong, not an application lease). */
 const HEARTBEAT_MS = 10_000
@@ -119,6 +119,15 @@ export class A2aRealtimeHub {
   private accept(socket: WebSocket): void {
     this.alive.set(socket, true)
     socket.on('pong', () => this.alive.set(socket, true))
+    // 加固（2026-08-22）：ws 协议错误（如 1009 Message Too Big）若无人监听 'error' 会抛未捕获异常导致 hub 崩溃；
+    // 记录并优雅关闭该连接，其余连接不受影响。
+    socket.on('error', (error) => {
+      const code = typeof (error as unknown as { code?: unknown }).code === 'number'
+        ? (error as unknown as { code: number }).code
+        : 1011
+      console.warn(`[a2a-hub] websocket error ${code}: ${error.message}`)
+      try { socket.close(code === 1009 ? 1009 : 1011, 'hub error') } catch { /* already closed */ }
+    })
     const helloTimeout = setTimeout(() => {
       if (!this.presences.getBySocket(socket)) socket.close(1008, 'hello timeout')
     }, HELLO_TIMEOUT_MS)
