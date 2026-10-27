@@ -9,7 +9,22 @@
 
 一个包、一个入口插件。挂载 `@dpskh/a2a` 0.3 即获得**实时 A2A mesh**：hub 主机（`ctx.a2aHub`：基于 storage 域的项目注册表与不可变消息历史，可选监听 hub 服务器，同时承载实时 WebSocket）、mesh 客户端（`ctx.a2aMesh`：每个已连接 agent 一个 WebSocket presence，串行注入）、`a2a_peers` / `a2a_message` / `a2a_history` 工具族与 `/a2a` 命令面。Presence 即存活的 socket；消息是唯一的持久记录——运行于可信私有网络上的实时聊天。
 
-## 配置
+> **版本支持。** 0.4.1 的 peer 声明面向 `@deepseek-ai/dsh-*` `^0.1.0-rc.7`（已在 harness
+> rc.7 上验证：hub 托管、client join、跨版本 roster 与消息全部通过）；rc.6 用户停留在 0.4.0。
+> 升级 harness 时请先停掉所有 `dsh web` 实例、确保 hub 端口空闲——否则新进程会在更高端口
+> 静默起自己的 hub，roster 不再互通。
+
+
+> **0.4 新特性——共享（进程级）presence。** 设置 `mesh.shared: true` 后，整个进程只持有
+> **一条**连接、一个注册名：所有会话的 `a2a_peers` / `a2a_message` / `a2a_history`、
+> `/a2a` 命令与 Web 面板都指向这同一条 presence。不再需要任何会话级 `/a2a connect`，
+> 第二个会话永远不会再遇到 `name already in use`，零会话的冷启动也会自动上线（5 秒保活）。
+>
+> **相对逐会话模型的优势**：一条 socket、一个名字、每个会话零配置，且所有会话共享同一份
+> 在线成员清单。**代价**：入站消息按进程级启发式投递（最近活跃会话优先，运行中优先）而非
+> 逐会话保证；任何会话执行 `/a2a disconnect` 都会断开整条共享连接；所有会话共用一条 socket。
+> 完整语义见 [共享模式（进程级）](#共享模式进程级)。
+
 
 ```yaml
 - id: a2a
@@ -37,6 +52,18 @@ hub 需要路由的存储后端：挂载 `@deepseek-ai/dsh-storage`、一个后�
 - **消息**：不可变，按 `messageId` 幂等（重试相同内容返回原消息；用相同 id 发不同内容会以 `MessageIdConflictError` 失败）。定向发送在接收时解析接收方的当前 presence，接收方不在场立即失败；项目广播冻结当前 presence 快照（排除发送者），绝不回填后来的加入者。`replyTo` 在同一项目历史内提供因果性。文本与附件共享 4 MiB 解码内容预算；每条消息最多八个附件，以 base64 传输（更小时使用 gzip）。
 - **投递**：面向发送者的内存内结果——`delivered` 证明接收方客户端已注入该消息，`failed` 是物化/注入错误，`disconnected` 是确认前关闭的 socket。
 - **Mesh 客户端**（`ctx.a2aMesh`）：每个已连接的 agent 拥有一条连接（项目 + 注册名）。入站消息按 hub 分配的序号串行推送，并注入所属 agent 的会话（空闲时作为后续回合，忙碌时作为纯上下文），附件物化到系统临时目录下。连接处于期望状态时，意外断开会自动退避重连；被拒绝的 claim（名字被占用、项目未知、协议不匹配）会停止期望该连接。`a2a/presence-changed` 事件宣告本机连接/断开；`a2a/delivery` 事件宣告投递结果。被销毁的 agent 会自动断开其 presence。开启 `persistConnections` 后，每次成功连接都会把 `agentId → (项目, 注册名)` 记录到 `a2a-connections` settings 命名空间，注册时带有记录的 agent 会重连到记录的项目与名字——这是 GUI 的路径（会话 id 动态、未配置静态 `agentId`）；显式断开会删除该记录。每个 membership 还维护一份本地对话活动视图（`idle` / `conversing` / `working`，根据发送、投递与入站消息推断——活动状态不经过 hub 线缆），并通过 `status()` 暴露给连接图动画；活动状态变化会发出 `a2a/change`，浏览器据此实时刷新。
+
+
+### 共享模式（进程级）
+
+设置 `mesh.shared: true` 可把整个进程折叠为**一条** presence，而不是每个会话一条：
+
+- **一条连接、一个名字** —— 进程以 `mesh.name`（默认 `main`）加入项目一次；所有会话的 `a2a_peers` / `a2a_message` / `a2a_history`、`/a2a` 命令与 Web 面板都指向这同一条连接。不再需要任何会话级 `/a2a connect`，第二个会话也永远不会再遇到 `name already in use`。
+- **自愈式回线** —— 成员在服务激活时即被确保存在，并以 5 秒轮询保活；零会话的冷启动也会自动加入 hub，hub 重启或进程重载后数秒内自动回线。
+- **投递目标** —— 入站消息投给最近活跃的会话（运行中优先；面板正在轮询快照的会话记为活跃）。带 `replyTo` 的回复会精确投回当初发送原消息的那个会话——你问的问题，答案一定回到提问的会话。会话活跃度从工具/命令/Web 调用中记录。
+- **UI 失效广播** —— `a2a/change` 以进程级（`scope: 'all'`）发出，所有会话的面板都从这一份共享状态刷新。
+
+相对逐会话模型的取舍：入站投递是进程级启发式而非逐会话保证；任何会话执行 `/a2a disconnect` 都会影响这条共享连接（已加守卫：共享模式下必须带 `--force` 才执行）；所有会话的流量共用一条 socket。单用户且经常开多个会话的场景适合 `shared: true`；需要每个会话独立持有一条 presence 时保持默认的逐会话模型。
 
 ## 工具与命令
 

@@ -113,6 +113,9 @@ export function apply(ctx: Context): void {
         case A2A_RPC_ENDPOINTS.snapshot: {
           const parsed = a2aRequestSchemas.snapshot.safeParse(payload)
           if (!parsed.success) return invalidRequest(endpoint)
+          // The session whose panel is polling is the user's current focus:
+          // shared-mode delivery prefers it for inbound messages.
+          mesh.noteActive(parsed.data.sessionId)
           const status = await mesh.status(parsed.data.sessionId)
           const projects = status.projects.map(projectView)
           const snapshot: A2aSnapshot = status.connected
@@ -155,6 +158,16 @@ export function apply(ctx: Context): void {
         case A2A_RPC_ENDPOINTS.disconnect: {
           const parsed = a2aRequestSchemas.disconnect.safeParse(payload)
           if (!parsed.success) return invalidRequest(endpoint)
+          if (mesh.isShared && parsed.data.force !== true) {
+            return carried({
+              ok: false,
+              error: {
+                code: 'a2a-unavailable',
+                message: 'shared mode: disconnect drops the process-wide connection for every session; confirm with force: true (or /a2a disconnect --force)',
+                details: {},
+              },
+            })
+          }
           return ok({ removed: await mesh.disconnect(parsed.data.sessionId) })
         }
         default:

@@ -57,7 +57,7 @@ function usage(): string {
     '/a2a project list',
     '/a2a project delete <name>',
     '/a2a connect <project> [--as <name>]',
-    '/a2a disconnect',
+    '/a2a disconnect [--force]',
     '/a2a status',
     '/a2a peers',
     '/a2a history [--before <ref>] [--after <ref>] [--limit <n>] [--from <name>]',
@@ -141,6 +141,12 @@ export async function handleA2a(mesh: A2aMeshService, agentId: string, rawInput:
         }
       }
       case 'disconnect': {
+        if (mesh.isShared && flags.force !== true) {
+          return {
+            kind: 'error',
+            text: 'shared mode: /a2a disconnect drops the process-wide connection for every session; confirm with /a2a disconnect --force',
+          }
+        }
         const removed = await mesh.disconnect(agentId)
         return { kind: 'success', text: removed ? 'Disconnected.' : 'A2A is not connected.' }
       }

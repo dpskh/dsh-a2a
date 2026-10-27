@@ -105,6 +105,7 @@ export const Config: z<Config> = z.object({
     agentId: z.string(),
     autoConnect: z.boolean(),
     persistConnections: z.boolean(),
+    shared: z.boolean(),
     reconnectMs: z.number(),
   }).default(undefined as never),
 })
